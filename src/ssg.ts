@@ -189,7 +189,16 @@ export async function prerenderApp(options: PrerenderOptions): Promise<Prerender
       .split("/")
       .at(-1)
       ?.replace(/\.(tsx|ts|jsx|js)$/, "");
-    if (base === "layout" || base === "_layout") continue;
+    if (
+      base === "layout" ||
+      base === "_layout" ||
+      base === "404" ||
+      base === "_404" ||
+      base === "error" ||
+      base === "_error"
+    ) {
+      continue;
+    }
 
     // For API routes without `component`, only prerender if `GET` handler exists
     if (!entry.component && !entry.handlers?.GET) continue;

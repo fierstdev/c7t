@@ -97,6 +97,9 @@ export default defineConfig({
       "@fierst/c7t/ssg": resolve(rootDir, "src/ssg.ts"),
       "@fierst/c7t/node": resolve(rootDir, "src/adapters/node.ts"),
       "@fierst/c7t/cloudflare": resolve(rootDir, "src/adapters/cloudflare.ts"),
+      "@fierst/c7t/vercel": resolve(rootDir, "src/adapters/vercel.ts"),
+      "@fierst/c7t/bun": resolve(rootDir, "src/adapters/bun.ts"),
+      "@fierst/c7t/static": resolve(rootDir, "src/adapters/static.ts"),
       "@fierst/c7t/vite": resolve(rootDir, "src/vite.ts"),
       "@fierst/c7t": resolve(rootDir, "src/index.ts"),
       "@fierst/blokd/jsx-runtime": resolve(blokdDir, "src/jsx-runtime.ts"),
@@ -118,6 +121,9 @@ export default defineConfig({
       "src/ssg.ts",
       "src/adapters/node.ts",
       "src/adapters/cloudflare.ts",
+      "src/adapters/vercel.ts",
+      "src/adapters/bun.ts",
+      "src/adapters/static.ts",
       "src/vite.ts",
     ],
     format: ["esm"],
@@ -153,6 +159,9 @@ export default defineConfig({
 
   lint: {
     ignorePatterns: ["dist/**", "template/**"],
+    rules: {
+      "require-yield": "off",
+    },
     options: {
       typeAware: true,
       typeCheck: true,

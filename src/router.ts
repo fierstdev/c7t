@@ -4,6 +4,7 @@ import {
   _comp,
   _slot,
   _tpl,
+  ErrorBoundary,
   mountComponent,
   provide,
   createContext,
@@ -177,6 +178,36 @@ function isGroupSegment(seg: string): boolean {
   return /^\([^/]+\)$/.test(seg);
 }
 
+export interface SpecialRoutes {
+  readonly notFound?: ComponentFn<{ pathname: string }>;
+  readonly error?: ComponentFn<{ error: unknown; reset: () => void }>;
+  readonly rootLayout?: ComponentFn<any>;
+}
+
+/**
+ * Extract convention-based root `404.tsx` (`_404.tsx`), `error.tsx` (`_error.tsx`), and `layout.tsx`
+ * components from route module entries.
+ */
+export function extractSpecialRoutes(entries: readonly RouteModuleEntry[]): SpecialRoutes {
+  let notFound: ComponentFn<{ pathname: string }> | undefined;
+  let error: ComponentFn<{ error: unknown; reset: () => void }> | undefined;
+  let rootLayout: ComponentFn<any> | undefined;
+
+  for (const entry of entries) {
+    if (!entry.component) continue;
+    const clean = normalizeRouteFile(entry.file);
+    if (clean === "404" || clean === "_404") {
+      notFound = entry.component;
+    } else if (clean === "error" || clean === "_error") {
+      error = entry.component;
+    } else if (clean === "layout" || clean === "_layout") {
+      rootLayout = entry.component;
+    }
+  }
+
+  return { notFound, error, rootLayout };
+}
+
 /**
  * Compile a list of route module entries (`layout.tsx`, `(group)/layout.tsx`, `index.tsx`, `projects/[id].tsx`, `[...all].tsx`)
  * into a specificity-ordered nested route table.
@@ -193,6 +224,9 @@ export function buildRoutes(entries: readonly RouteModuleEntry[]): CompiledRoute
   for (const entry of entries) {
     if (!entry.component) continue;
     const clean = normalizeRouteFile(entry.file);
+    if (clean === "404" || clean === "_404" || clean === "error" || clean === "_error") {
+      continue;
+    }
     const parts = clean.split("/").filter(Boolean);
     const base = parts.at(-1) ?? "";
     const dirParts = parts.slice(0, -1);
@@ -386,7 +420,11 @@ function RouteContextBridge(props: { info: C7tRouteInfo; children: View }): View
 }
 
 /** Build the nested SSR or client VDOM tree from `depth` downward. */
-export function buildMatchedRouteView(match: NestedRouteMatch, startDepth = 0): View {
+export function buildMatchedRouteView(
+  match: NestedRouteMatch,
+  startDepth = 0,
+  errorComponent?: ComponentFn<{ error: unknown; reset: () => void }>,
+): View {
   function buildAt(depth: number): View {
     const seg = match.stack[depth];
     if (!seg) return null;
@@ -412,7 +450,14 @@ export function buildMatchedRouteView(match: NestedRouteMatch, startDepth = 0): 
     search: match.search,
     params: match.params,
   };
-  return _comp(RouteContextBridge, { info, children: buildAt(startDepth) });
+  const branch = buildAt(startDepth);
+  const guarded = errorComponent
+    ? _comp(ErrorBoundary, {
+        fallback: (err: unknown, reset: () => void) => _comp(errorComponent, { error: err, reset }),
+        children: branch,
+      })
+    : branch;
+  return _comp(RouteContextBridge, { info, children: guarded });
 }
 
 // =============================================================================
@@ -438,6 +483,7 @@ export async function navigate(
 
 export interface ClientRouterOptions {
   routes: readonly CompiledRoute[];
+  errorComponent?: ComponentFn<{ error: unknown; reset: () => void }>;
   rootElement?: Element;
   initialUrl?: string;
   transitions?: boolean;
@@ -561,7 +607,7 @@ export function installClientRouter(options: ClientRouterOptions): () => void {
       const parentCtx: Record<symbol, any> | null = ancestorIsland?.__blokdCtx ?? null;
 
       container.innerHTML = "";
-      const subView = buildMatchedRouteView(nextMatch, divergeDepth);
+      const subView = buildMatchedRouteView(nextMatch, divergeDepth, options.errorComponent);
       const handle = runWithStaticReceiptSidecar(sidecarStore, () =>
         mountComponent(
           () => subView,

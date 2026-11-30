@@ -36,7 +36,12 @@ export interface NodeAdapterOptions {
 }
 
 function resolveStaticFile(absClientRoot: string, pathname: string): string | null {
-  const decoded = decodeURIComponent(pathname);
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    return null;
+  }
   const safeRel = normalize(decoded)
     .replace(/^(\.\.(\/|\\|$))+/, "")
     .replace(/^[/\\]+/, "");
@@ -56,6 +61,13 @@ function resolveStaticFile(absClientRoot: string, pathname: string): string | nu
     return htmlFallback;
   }
   return null;
+}
+
+/**
+ * Declarative adapter preset for `c7t({ adapter: nodeAdapter() })` in `vite.config.ts`.
+ */
+export function nodeAdapter(options: NodeAdapterOptions = {}) {
+  return { name: "node" as const, options };
 }
 
 /**
@@ -126,7 +138,15 @@ export function createNodeHandler(
 
     const webRes = await app.fetch(webReq);
     nodeRes.statusCode = webRes.status;
-    webRes.headers.forEach((v, k) => nodeRes.setHeader(k, v));
+    webRes.headers.forEach((v, k) => {
+      if (k.toLowerCase() === "set-cookie") return;
+      nodeRes.setHeader(k, v);
+    });
+    const setCookies =
+      typeof webRes.headers.getSetCookie === "function" ? webRes.headers.getSetCookie() : [];
+    if (setCookies.length > 0) {
+      nodeRes.setHeader("Set-Cookie", setCookies);
+    }
 
     if (!webRes.body) {
       nodeRes.end();

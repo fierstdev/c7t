@@ -1,21 +1,62 @@
 # c7t ("Construct" — `@fierst/c7t`)
 
-**c7t** is the full-stack generator meta-framework built on **`@fierst/blokd`**, **Hono**, and **Vite+ (`vp`)**.
+**Full-stack generator meta-framework built on [`@fierst/blokd`](https://blokd.dev), [Hono](https://hono.dev), and [Vite+ (`vp`)](https://viteplus.dev).**
 
-It unifies dynamic Streaming SSR, Static Site Generation (SSG), hybrid prerendering, typed RPCs, file uploads, and bidirectional streaming into standard TypeScript generators (`function*` / `async function*`)—with zero `'use client'` / `'use server'` directives, zero `$` runes, zero React hook rules, and a ~2.5 kB gzipped client runtime.
+Write plain `let` state, `return () => (<JSX />)`, `yield*` server queries, `await` mutations, and `for await` real-time streams in cohesive `.tsx` route modules—with **zero VDOM**, **zero hydration waterfall**, **zero-FOUC CSS**, **hybrid SSG sidecars**, and **~2.5 kB gzip** of client runtime overhead.
+
+---
 
 ## Highlights
 
-- **Dual-Protocol `server()` Callables (Single-File or `*.server.ts`):**
-  - `yield* getTasks(params.id)` in route/component generators executes on the server during SSR/SSG, records a deterministic `$ref`-deduplicated **State Receipt**, and revives synchronously in **0 microtasks** on the client.
-  - `await createTask(input)` inside event handlers (`onSubmit`, `onClick`) calls `POST /_c7t/rpc/:id` with built-in CSRF protection and Standard Schema v1 (`Valibot`, `Zod`, `ArkType`) HTTP `400` validation (`err.fields`).
-  - Passing `File` or `Blob` arguments automatically switches wire transport to `multipart/form-data`.
-  - `@fierst/c7t/vite` (`oxc-parser`) replaces server bodies with client stubs and strips dead server-only imports (`db`, `node:fs`, schemas) automatically.
-- **Bidirectional NDJSON Streaming (`async function*`):**
-  - Pass an `async function*` to `server(...)` and consume with `for await (const step of streamFn())`—compiled DOM slots flush automatically on every chunk, and unmounting/navigating aborts the HTTP stream so backend `finally` blocks run deterministically.
-- **Nested & Pathless `(group)` Layouts + File-System HTTP Endpoints:**
-  - Persistent `layout.tsx`, nested subdirectory layouts, pathless `(marketing)/layout.tsx` + `(app)/layout.tsx` groups, `[param]` & `[...catchall]` routes, inline `head({ title, description, meta })`, bindable `searchParam('q', '')` signals, hover preloading, and raw `GET`/`POST`/`DELETE` webhook handlers.
-- **Full SSG & Hybrid Prerendering (`@fierst/c7t/ssg`):**
-  - `export const prerender = true` (or `async () => [{ slug: 'hello' }]`), automatic `<a href>` link crawling, broken-link detection, static XML/text endpoints, `export const csr = false` 0-KB JS pages, and `__c7t.json` static receipt sidecars so client `<a href>` navigation works on 100% serverless static CDNs.
-- **Batteries Included, Zero Bloat:**
-  - `req` & `cookies` via `AsyncLocalStorage`, zero-dep Web-Crypto `createSession()` (`HMAC-SHA256` + secret rotation), unified `defineEnv()` across Node & Cloudflare Workers, `@fierst/c7t/node` & `@fierst/c7t/cloudflare` adapters, `npx @fierst/c7t` scaffolder, and [`llms.txt`](./llms.txt).
+- **Dual-Protocol `server()` Callables:** Call `yield* getTasks()` in component setup (runs in-process on SSR, emits a `$ref`-deduplicated State Receipt, and revives synchronously in **0 microtasks** with **0 client refetches**) and `await addTask(text)` in event handlers (posts to `/_c7t/rpc/:hash` with Standard Schema validation & CSRF protection).
+- **Bidirectional NDJSON Server Streams:** Export `server(async function* ...)` and consume with `for await (const chunk of stream())`. Breaking out of the loop or unmounting aborts the HTTP stream and runs your backend `finally` cleanup immediately.
+- **Persistent Nested & Pathless Group Layouts:** File-system routing (`src/routes/**`) with `<c7t-outlet>` boundaries that preserve parent layout `let` state across View Transition navigations, plus `404.tsx`, `error.tsx`, `head()`, bindable `searchParam()`, and raw HTTP webhook routes (`GET`, `POST`, etc.).
+- **Hybrid & Full Static Site Generation (SSG):** Per-route `export const prerender`, `<a href>` link crawling, `__c7t.json` static receipt sidecars for serverless SPA navigation, and `export const csr = false` 0-KB JS pages.
+- **Built-In Auth, Multipart Uploads, & Validated Env:** Zero-dep Web-Crypto (`HMAC-SHA256`) `createSession()` with key rotation, automatic `File`/`Blob` multipart RPC uploads, and `defineEnv()` across Cloudflare Workers, Node, and Vite.
+- **5 Official Production Adapters:** Deploy to **Node.js** (`@fierst/c7t/node`), **Cloudflare Workers** (`@fierst/c7t/cloudflare`), **Vercel Build Output v3** (`@fierst/c7t/vercel`), **Bun** (`@fierst/c7t/bun`), or **Static CDNs** (`@fierst/c7t/static`).
+
+---
+
+## Quick Start
+
+```bash
+# Scaffold a new Construct project
+npx @fierst/c7t my-app
+cd my-app
+npm install
+
+# Start Vite+ SSR + HMR dev server
+npm run dev
+
+# Build 3-stage production output (Client -> SSR -> SSG + Adapter) & start server
+npm run build
+npm start
+```
+
+---
+
+## Documentation
+
+Browse the [documentation index](./docs/README.md), jump straight into a guide, or look up signatures in the [API Reference](./docs/reference.md). The [single-file handbook (`llms.txt`)](./llms.txt) ships in every scaffolded project for AI coding assistants.
+
+1. [01. Getting Started](./docs/guides/01-getting-started.md)
+2. [02. Data Fetching, Validation, Optimistic UI, and File Uploads](./docs/guides/02-data-fetching-and-mutations.md)
+3. [03. Streaming SSR, NDJSON Server Streams, and `yield*` Workflows](./docs/guides/03-streaming-and-workflows.md)
+4. [04. Routing, Nested Layouts, URL State, and Webhooks](./docs/guides/04-routing-layouts-and-state.md)
+5. [05. Authentication, Sessions, Environment Variables, and Security](./docs/guides/05-auth-sessions-and-security.md)
+6. [06. Static Site Generation (SSG) and Deployment Adapters](./docs/guides/06-ssg-and-deployment.md)
+
+- [Complete API Reference & Troubleshooting](./docs/reference.md)
+- [Changelog (`v1.0.0-beta.1`)](./CHANGELOG.md)
+
+---
+
+## Repository Commands (`c:\dev\Fierst LLC\meta`)
+
+```bash
+npm run check         # Oxfmt + Oxlint + TypeScript type-check (0 warnings, 0 errors)
+npm run test:node     # Vitest Node suite (RPCs, Receipts, Router, Compiler, SSG, Sessions, Adapters)
+npm run test:browser  # Vitest Playwright Chromium suite (Lazy Revival, Streaming, SearchParams, SSG Sidecars)
+npm run pack          # Build dist/ ESM + .d.mts outputs
+npm run test:smoke    # End-to-end production scaffold -> c7t build -> Node server -> Chromium verification
+```

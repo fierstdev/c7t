@@ -15,6 +15,13 @@ export interface CloudflareAdapterOptions {
 }
 
 /**
+ * Declarative adapter preset for `c7t({ adapter: cloudflarePreset() })` (or `adapter: 'cloudflare'`) in `vite.config.ts`.
+ */
+export function cloudflarePreset(options: CloudflareAdapterOptions = {}) {
+  return { name: "cloudflare" as const, options };
+}
+
+/**
  * Wrap a `c7t` Hono application into a standard Cloudflare Workers module handler (`export default cloudflareAdapter(app)`).
  * Automatically serves prerendered SSG pages, `__c7t.json` receipt sidecars, and hashed bundles via `env.ASSETS`
  * when available before falling through to dynamic edge SSR and `/_c7t/rpc/*` streaming!

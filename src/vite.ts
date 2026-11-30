@@ -551,15 +551,48 @@ export function compileC7tModule(
 // =============================================================================
 // Vite+ (`vp`) Full-Stack Plugin (`c7t()`)
 // =============================================================================
+export type C7tAdapterOption =
+  | "node"
+  | "cloudflare"
+  | "vercel"
+  | "bun"
+  | "static"
+  | {
+      readonly name: "node" | "cloudflare" | "vercel" | "bun" | "static";
+      readonly options?: Record<string, any>;
+    };
+
 export interface C7tPluginOptions {
   /** Directory containing file-system routes relative to Vite root (default: 'src/routes') */
   routesDir?: string;
-  /** Server Hono entry module relative to Vite root for `vp dev` (e.g. 'src/server.ts') */
+  /** Server Hono entry module relative to Vite root for `vp dev` & `c7t build` (e.g. 'src/server.ts') */
   serverEntry?: string;
   /** Hash RPC IDs in production builds (default: true when `command === 'build'`) */
   hashIds?: boolean;
+  /** Target deployment adapter for `c7t build` (default: `'node'`) */
+  adapter?: C7tAdapterOption;
+  /** Static prerender mode for `c7t build` (`true` / `'marked'` by default, `'all'` for full SSG, or `false` to skip) */
+  prerender?: boolean | "marked" | "all";
   /** Forwarded options to `@fierst/blokd/vite` */
   blokd?: BlokdPluginOptions;
+}
+
+export interface C7tBuildManifestFile {
+  manifest: Record<string, string>;
+  styles: string[];
+}
+
+interface ActiveSsrBuildContext {
+  manifest: Record<string, string>;
+  styles: readonly string[];
+  adapterName: "node" | "cloudflare" | "vercel" | "bun" | "static";
+}
+
+let activeSsrBuildCtx: ActiveSsrBuildContext | null = null;
+
+/** @internal Used by `buildApp()` to pass Stage 1 client manifest & adapter target into Stage 2 SSR build. */
+export function _setActiveSsrBuildContext(ctx: ActiveSsrBuildContext | null): void {
+  activeSsrBuildCtx = ctx;
 }
 
 const HTTP_METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]);
@@ -678,6 +711,24 @@ function shouldBypassDevSsr(urlPath: string): boolean {
   return /\.(js|mjs|ts|tsx|jsx|css|json|map|svg|png|jpg|jpeg|gif|webp|ico|woff|woff2)$/.test(clean);
 }
 
+function collectDevStylesFromGraph(viteServer: any): string[] {
+  const styles: string[] = [];
+  const idMap: Map<string, any> | undefined = viteServer?.moduleGraph?.idToModuleMap;
+  if (!idMap) return styles;
+  const seen = new Set<string>();
+  for (const mod of idMap.values()) {
+    const url: string | undefined = mod?.url;
+    if (!url || typeof url !== "string") continue;
+    const clean = url.split("?")[0];
+    if (!clean.endsWith(".css")) continue;
+    const directHref = url.includes("?") ? `${url}&direct` : `${url}?direct`;
+    if (seen.has(directHref)) continue;
+    seen.add(directHref);
+    styles.push(directHref);
+  }
+  return styles;
+}
+
 export function c7t(options: C7tPluginOptions = {}): any[] {
   const routesDirRel = options.routesDir ?? "src/routes";
   const virtualRoutesId = "virtual:c7t/routes";
@@ -686,10 +737,15 @@ export function c7t(options: C7tPluginOptions = {}): any[] {
   const resolvedVirtualClientEntryId = "\0" + virtualClientEntryId;
   const virtualDefaultServerId = "virtual:c7t/default-server";
   const resolvedVirtualDefaultServerId = "\0" + virtualDefaultServerId;
+  const virtualSsrEntryId = "virtual:c7t/ssr-entry";
+  const resolvedVirtualSsrEntryId = "\0" + virtualSsrEntryId;
   const devClientRevivalUrl = `/@id/__x00__${virtualClientEntryId}`;
 
   let rootDir = "";
+  let base = "/";
   let isBuild = false;
+  let isSsrBuild = false;
+  const clientChunkRefs = new Map<string, string>();
 
   function toRelUrl(absId: string): string {
     const norm = absId.replace(/\\/g, "/");
@@ -701,47 +757,130 @@ export function c7t(options: C7tPluginOptions = {}): any[] {
   }
 
   function resolveServerEntryPath(): string | null {
-    if (options.serverEntry) return options.serverEntry;
-    const base = rootDir || process.cwd();
+    if (options.serverEntry) {
+      return options.serverEntry.startsWith("/") ? options.serverEntry : "/" + options.serverEntry;
+    }
+    const baseDir = rootDir || process.cwd();
     for (const candidate of ["src/server.ts", "src/server.tsx", "src/app.ts"]) {
-      if (existsSync(join(base, candidate))) {
+      if (existsSync(join(baseDir, candidate))) {
         return "/" + candidate;
       }
     }
-    if (existsSync(join(base, routesDirRel))) {
+    if (existsSync(join(baseDir, routesDirRel))) {
       return virtualDefaultServerId;
     }
     return null;
   }
 
+  function resolveProdBuildAssets(): {
+    manifest: Record<string, string> | null;
+    styles: readonly string[];
+  } {
+    if (activeSsrBuildCtx) {
+      return {
+        manifest: activeSsrBuildCtx.manifest,
+        styles: activeSsrBuildCtx.styles,
+      };
+    }
+    if (isBuild) {
+      const diskPath = join(rootDir || process.cwd(), "dist", "client", "c7t-manifest.json");
+      if (existsSync(diskPath)) {
+        try {
+          const parsed = JSON.parse(readFileSync(diskPath, "utf-8")) as C7tBuildManifestFile;
+          return {
+            manifest: parsed.manifest ?? null,
+            styles: parsed.styles ?? [],
+          };
+        } catch {
+          // Ignore unreadable manifest
+        }
+      }
+    }
+    return { manifest: null, styles: [] };
+  }
+
+  function resolveConfiguredAdapterName(): "node" | "cloudflare" | "vercel" | "bun" | "static" {
+    if (activeSsrBuildCtx) return activeSsrBuildCtx.adapterName;
+    if (!options.adapter) return "node";
+    return typeof options.adapter === "string" ? options.adapter : options.adapter.name;
+  }
+
   const c7tCompilerPlugin = {
     name: "c7t:compiler",
     enforce: "pre" as const,
-    configResolved(config: { root?: string; command?: string }) {
+    __c7tOptions: options,
+    config(userConfig: any, env: { command?: string; isSsrBuild?: boolean }) {
+      const patch: Record<string, any> = {
+        resolve: {
+          dedupe: ["@fierst/blokd", "@fierst/c7t"],
+        },
+      };
+      if (env.command === "build" && !env.isSsrBuild && !userConfig.build?.ssr) {
+        const cfgRoot = userConfig.root ?? process.cwd();
+        const hasInput = Boolean(userConfig.build?.rollupOptions?.input);
+        const hasIndexHtml = existsSync(join(cfgRoot, "index.html"));
+        if (!hasInput && !hasIndexHtml) {
+          patch.build = {
+            rollupOptions: {
+              input: virtualClientEntryId,
+            },
+          };
+        }
+      }
+      return patch;
+    },
+    configResolved(config: { root?: string; base?: string; command?: string; build?: any }) {
       rootDir = (config.root ?? process.cwd()).replace(/\\/g, "/").replace(/\/$/, "");
+      base = config.base ?? "/";
       isBuild = config.command === "build";
+      isSsrBuild = Boolean(config.build?.ssr);
     },
     resolveId(id: string) {
       if (id === virtualRoutesId) return resolvedVirtualRoutesId;
       if (id === virtualClientEntryId) return resolvedVirtualClientEntryId;
       if (id === virtualDefaultServerId) return resolvedVirtualDefaultServerId;
+      if (id === virtualSsrEntryId) return resolvedVirtualSsrEntryId;
     },
     load(id: string, loadOpts?: { ssr?: boolean }) {
       if (id === resolvedVirtualClientEntryId) {
         return (
-          `import { routes } from ${JSON.stringify(virtualRoutesId)};\n` +
+          `import { routes, specialRoutes } from ${JSON.stringify(virtualRoutesId)};\n` +
           `import { installC7t } from '@fierst/c7t/client';\n` +
           `export function installRevival(runtimeUrl) {\n` +
-          `  return installC7t({ runtimeUrl, routes });\n` +
+          `  return installC7t({ runtimeUrl, routes, errorComponent: specialRoutes.error });\n` +
           `}\n`
         );
       }
       if (id === resolvedVirtualDefaultServerId) {
+        const { manifest: prodManifest, styles: prodStyles } = isBuild
+          ? resolveProdBuildAssets()
+          : { manifest: null, styles: [] };
+        const revivalUrl = isBuild ? null : devClientRevivalUrl;
         return (
           `import { routeEntries } from ${JSON.stringify(virtualRoutesId)};\n` +
           `import { _setDefaultRoutes, createServer } from '@fierst/c7t/server';\n` +
-          `_setDefaultRoutes(routeEntries, ${JSON.stringify(devClientRevivalUrl)});\n` +
+          `_setDefaultRoutes(routeEntries, ${JSON.stringify(revivalUrl)}, ${JSON.stringify(prodManifest)}, ${JSON.stringify(prodStyles)});\n` +
+          `export { routeEntries };\n` +
           `export default createServer({ routes: routeEntries });\n`
+        );
+      }
+      if (id === resolvedVirtualSsrEntryId) {
+        const target = resolveServerEntryPath() ?? virtualDefaultServerId;
+        const adapterName = resolveConfiguredAdapterName();
+        const adapterExport =
+          adapterName === "node"
+            ? `export { serveNode, createNodeHandler } from '@fierst/c7t/node';\n`
+            : adapterName === "bun"
+              ? `export { serveBun, createBunFetchHandler } from '@fierst/c7t/bun';\n`
+              : adapterName === "cloudflare"
+                ? `export { cloudflareAdapter } from '@fierst/c7t/cloudflare';\n`
+                : "";
+        return (
+          `import app from ${JSON.stringify(target)};\n` +
+          `import { routeEntries } from ${JSON.stringify(virtualRoutesId)};\n` +
+          adapterExport +
+          `export { app, routeEntries };\n` +
+          `export default app;\n`
         );
       }
       if (id !== resolvedVirtualRoutesId) return null;
@@ -765,7 +904,7 @@ export function c7t(options: C7tPluginOptions = {}): any[] {
         const propParts = [`file: ${JSON.stringify(relFromRoutes)}`];
         if (meta.hasDefault) {
           propParts.push(`component: _r${i}.default`);
-          propParts.push(`load: () => import(${JSON.stringify(viteUrl)})`);
+          propParts.push(`load: () => Promise.resolve(_r${i})`);
         }
         if (meta.hasPrerender) {
           propParts.push(
@@ -783,10 +922,11 @@ export function c7t(options: C7tPluginOptions = {}): any[] {
       }
 
       return (
-        `import { buildRoutes } from '@fierst/c7t';\n` +
+        `import { buildRoutes, extractSpecialRoutes } from '@fierst/c7t/router';\n` +
         imports.join("\n") +
         `\nexport const routeEntries = [\n${entries.join(",\n")}\n];\n` +
         `export const routes = buildRoutes(routeEntries);\n` +
+        `export const specialRoutes = extractSpecialRoutes(routeEntries);\n` +
         `export default routes;\n`
       );
     },
@@ -808,11 +948,14 @@ export function c7t(options: C7tPluginOptions = {}): any[] {
         importsCreateServerFromC7t(workingCode, cleanId) &&
         existsSync(join(rootDir || process.cwd(), routesDirRel))
       ) {
-        const revivalTarget = isBuild ? undefined : devClientRevivalUrl;
+        const revivalTarget = isBuild ? null : devClientRevivalUrl;
+        const { manifest: prodManifest, styles: prodStyles } = isBuild
+          ? resolveProdBuildAssets()
+          : { manifest: null, styles: [] };
         workingCode =
           `import { routeEntries as __c7tAutoRoutes } from ${JSON.stringify(virtualRoutesId)};\n` +
           `import { _setDefaultRoutes as __c7tSetDefaultRoutes } from '@fierst/c7t/server';\n` +
-          `__c7tSetDefaultRoutes(__c7tAutoRoutes, ${JSON.stringify(revivalTarget)});\n` +
+          `__c7tSetDefaultRoutes(__c7tAutoRoutes, ${JSON.stringify(revivalTarget)}, ${JSON.stringify(prodManifest)}, ${JSON.stringify(prodStyles)});\n` +
           workingCode;
         autoWiredRoutes = true;
       }
@@ -854,9 +997,15 @@ export function c7t(options: C7tPluginOptions = {}): any[] {
               if (!nodeRes.writableEnded) abortController.abort();
             });
 
+            const reqHeaders = new Headers(nodeReq.headers as HeadersInit);
+            const devStyles = collectDevStylesFromGraph(viteServer);
+            if (devStyles.length > 0) {
+              reqHeaders.set("x-c7t-dev-styles", JSON.stringify(devStyles));
+            }
+
             const webReq = new Request(url, {
               method,
-              headers: nodeReq.headers as HeadersInit,
+              headers: reqHeaders,
               body: hasBody ? nodeReq : undefined,
               signal: abortController.signal,
               ...(hasBody ? { duplex: "half" } : {}),
@@ -864,7 +1013,17 @@ export function c7t(options: C7tPluginOptions = {}): any[] {
 
             const webRes: Response = await app.fetch(webReq);
             nodeRes.statusCode = webRes.status;
-            webRes.headers.forEach((v, k) => nodeRes.setHeader(k, v));
+            webRes.headers.forEach((v, k) => {
+              if (k.toLowerCase() === "set-cookie") return;
+              nodeRes.setHeader(k, v);
+            });
+            const setCookies =
+              typeof webRes.headers.getSetCookie === "function"
+                ? webRes.headers.getSetCookie()
+                : [];
+            if (setCookies.length > 0) {
+              nodeRes.setHeader("Set-Cookie", setCookies);
+            }
 
             if (!webRes.body) {
               nodeRes.end();
@@ -889,7 +1048,74 @@ export function c7t(options: C7tPluginOptions = {}): any[] {
     },
   };
 
-  return [c7tCompilerPlugin, blokd(options.blokd)];
+  const c7tManifestPlugin = {
+    name: "c7t:manifest",
+    enforce: "post" as const,
+    buildStart(this: any) {
+      clientChunkRefs.clear();
+      if (!isBuild || isSsrBuild || typeof this?.emitFile !== "function") return;
+      clientChunkRefs.set(
+        "@fierst/blokd/revive",
+        this.emitFile({
+          type: "chunk",
+          id: virtualClientEntryId,
+          preserveSignature: "allow-extension",
+        }),
+      );
+      clientChunkRefs.set(
+        "@fierst/c7t/router",
+        this.emitFile({
+          type: "chunk",
+          id: "@fierst/c7t/router",
+          preserveSignature: "allow-extension",
+        }),
+      );
+    },
+    generateBundle(this: any, _outputOptions: any, bundle: Record<string, any>) {
+      if (!isBuild || isSsrBuild || typeof this?.emitFile !== "function") return;
+
+      const cleanBase = base.endsWith("/") ? base : base + "/";
+      const blokdManifestName = options.blokd?.manifestFile ?? "blokd-manifest.json";
+      const blokdAsset = bundle[blokdManifestName];
+      let manifest: Record<string, string> = {};
+      if (blokdAsset && blokdAsset.type === "asset" && typeof blokdAsset.source === "string") {
+        try {
+          manifest = JSON.parse(blokdAsset.source) as Record<string, string>;
+        } catch {
+          manifest = {};
+        }
+      }
+
+      for (const [specifier, ref] of clientChunkRefs) {
+        manifest[specifier] = cleanBase + this.getFileName(ref);
+      }
+
+      const styles: string[] = [];
+      for (const item of Object.values(bundle)) {
+        if (
+          item.type === "asset" &&
+          typeof item.fileName === "string" &&
+          item.fileName.endsWith(".css")
+        ) {
+          styles.push(`${cleanBase}${item.fileName}`);
+        }
+      }
+
+      if (blokdAsset && blokdAsset.type === "asset") {
+        blokdAsset.source = JSON.stringify(manifest, null, 2) + "\n";
+      }
+
+      const payload: C7tBuildManifestFile = { manifest, styles };
+      this.emitFile({
+        type: "asset",
+        fileName: "c7t-manifest.json",
+        source: JSON.stringify(payload, null, 2) + "\n",
+      });
+    },
+  };
+
+  return [c7tCompilerPlugin, blokd(options.blokd), c7tManifestPlugin];
 }
 
+export { buildApp, type BuildAppOptions, type BuildAppResult } from "./build.ts";
 export default c7t;

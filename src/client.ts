@@ -1,6 +1,6 @@
 // @fierst/c7t/client — Client RPC Stubs, NDJSON Streaming Consumer, & Lazy Revival Bootstrap
 
-import { _getActiveOwner } from "@fierst/blokd";
+import { _getActiveOwner, type ComponentFn } from "@fierst/blokd";
 import { installRevival } from "@fierst/blokd/revive";
 import {
   HttpStatusError,
@@ -228,6 +228,7 @@ export function createStreamStub<TArgs extends unknown[], TYield, TReturn = void
 export interface InstallC7tOptions {
   runtimeUrl?: string;
   routes?: readonly CompiledRoute[];
+  errorComponent?: ComponentFn<{ error: unknown; reset: () => void }>;
   rootElement?: Element;
   initialUrl?: string;
   transitions?: boolean;
@@ -258,6 +259,7 @@ export function installC7t(options: InstallC7tOptions = {}): () => void {
   const uninstallRouter = options.routes
     ? installClientRouter({
         routes: options.routes,
+        errorComponent: options.errorComponent,
         rootElement: options.rootElement,
         initialUrl: options.initialUrl,
         transitions: options.transitions,

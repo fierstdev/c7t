@@ -33,13 +33,16 @@ import {
 } from "./protocol.ts";
 import { createReceiptCollector } from "./receipts.ts";
 import {
+  Outlet,
   buildApiRoutes,
   buildMatchedRouteView,
   buildRoutes,
+  extractSpecialRoutes,
   matchNestedRoutes,
   type CompiledApiRoute,
   type CompiledRoute,
   type RouteModuleEntry,
+  type SpecialRoutes,
 } from "./router.ts";
 import { createSessionWithCookies, type SessionConfig, type SessionManager } from "./session.ts";
 
@@ -317,6 +320,10 @@ function verifySameOriginCsrf(c: HonoContext): Response | null {
   return null;
 }
 
+function isProductionMode(): boolean {
+  return typeof process !== "undefined" && process.env?.NODE_ENV === "production";
+}
+
 function serializeErrorToEnvelope(err: unknown): {
   status: number;
   body: RpcWireResponse;
@@ -352,6 +359,16 @@ function serializeErrorToEnvelope(err: unknown): {
           status: err.status,
           data: err.data,
         },
+      },
+    };
+  }
+  if (isProductionMode()) {
+    console.error("[c7t RPC error]", err);
+    return {
+      status: 500,
+      body: {
+        ok: false,
+        error: { name: "InternalServerError", message: "Internal Server Error", status: 500 },
       },
     };
   }
@@ -501,12 +518,22 @@ async function handleRpcRequest(c: HonoContext, fnId: string): Promise<Response>
                 status: err.status,
               });
             } else {
-              sendFrame({
-                type: "error",
-                name: err instanceof Error ? err.name : "StreamError",
-                message: err instanceof Error ? err.message : String(err),
-                status: 500,
-              });
+              if (isProductionMode()) {
+                console.error("[c7t stream error]", err);
+                sendFrame({
+                  type: "error",
+                  name: "InternalServerError",
+                  message: "Internal Server Error",
+                  status: 500,
+                });
+              } else {
+                sendFrame({
+                  type: "error",
+                  name: err instanceof Error ? err.name : "StreamError",
+                  message: err instanceof Error ? err.message : String(err),
+                  status: 500,
+                });
+              }
             }
             closed = true;
             c.req.raw.signal.removeEventListener("abort", onReqAbort);
@@ -534,6 +561,10 @@ async function handleRpcRequest(c: HonoContext, fnId: string): Promise<Response>
   // Standard Request-Response RPC
   try {
     const value = await runWithRequestContext(c, () => entry.handler(...args));
+    if (value instanceof RedirectSignal || value instanceof HttpStatusError) {
+      const { status, body } = serializeErrorToEnvelope(value);
+      return c.json(body, status as 200);
+    }
     return c.json({ ok: true, value } satisfies RpcWireResponse, 200);
   } catch (err) {
     const { status, body } = serializeErrorToEnvelope(err);
@@ -551,8 +582,12 @@ export interface CreateServerOptions {
   middleware?: MiddlewareHandler | readonly MiddlewareHandler[];
   /** Direct escape hatch to register custom Hono webhooks, REST routes, or WebSockets */
   configure?: (app: Hono<any>) => void;
-  /** Custom 404 component when no route matches */
+  /** Custom 404 component when no route matches (auto-populated from `src/routes/404.tsx` if present) */
   notFoundComponent?: ComponentFn<{ pathname: string }>;
+  /** Root error boundary fallback component (auto-populated from `src/routes/error.tsx` if present) */
+  errorComponent?: ComponentFn<{ error: unknown; reset: () => void }>;
+  /** Stylesheet URLs injected as `<link rel="stylesheet">` in `<head>` for zero-FOUC SSR/SSG */
+  styles?: readonly string[];
   /** Base RPC endpoint prefix (default: '/_c7t/rpc') */
   rpcBase?: string;
   /** Render mode: `'stream'` (default, fast TTFB) or `'string'` (buffered) */
@@ -597,25 +632,39 @@ function buildHonoApiSubApp(apiRoutes: readonly CompiledApiRoute[]): Hono<any> |
 
 let defaultRegisteredRoutes: readonly CompiledRoute[] | null = null;
 let defaultRegisteredApiApp: Hono<any> | null = null;
+let defaultSpecialRoutes: SpecialRoutes | null = null;
 let defaultClientRevivalUrl: string | null = null;
+let defaultProdManifest: RevivalManifest | null = null;
+let defaultProdStyles: readonly string[] = [];
 
 /** @internal Auto-populated by `@fierst/c7t/vite` from `virtual:c7t/routes` when `routes` is omitted in `createServer()`. */
 export function _setDefaultRoutes(
   routes: readonly RouteModuleEntry[] | readonly CompiledRoute[] | null,
   clientRevivalUrl?: string | null,
+  prodManifest?: RevivalManifest | null,
+  prodStyles?: readonly string[] | null,
 ): void {
   if (!routes) {
     defaultRegisteredRoutes = null;
     defaultRegisteredApiApp = null;
+    defaultSpecialRoutes = null;
   } else if (isCompiledRouteArray(routes)) {
     defaultRegisteredRoutes = routes;
     defaultRegisteredApiApp = null;
+    defaultSpecialRoutes = null;
   } else {
     defaultRegisteredRoutes = buildRoutes(routes);
     defaultRegisteredApiApp = buildHonoApiSubApp(buildApiRoutes(routes));
+    defaultSpecialRoutes = extractSpecialRoutes(routes);
   }
   if (clientRevivalUrl !== undefined) {
     defaultClientRevivalUrl = clientRevivalUrl;
+  }
+  if (prodManifest !== undefined) {
+    defaultProdManifest = prodManifest;
+  }
+  if (prodStyles !== undefined) {
+    defaultProdStyles = prodStyles ?? [];
   }
 }
 
@@ -625,6 +674,18 @@ function escapeTitleHtml(str: string): string {
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
+}
+
+function renderStylesheetLinks(styles: readonly string[]): string {
+  if (styles.length === 0) return "";
+  const seen = new Set<string>();
+  let out = "";
+  for (const href of styles) {
+    if (!href || seen.has(href)) continue;
+    seen.add(href);
+    out += `<link rel="stylesheet" href="${escapeTitleHtml(href)}" />`;
+  }
+  return out;
 }
 
 export function createServer(options: CreateServerOptions = {}): Hono<any> {
@@ -641,6 +702,11 @@ export function createServer(options: CreateServerOptions = {}): Hono<any> {
   const explicitApiApp: Hono<any> | null =
     options.routes && !isCompiledRouteArray(options.routes)
       ? buildHonoApiSubApp(buildApiRoutes(options.routes))
+      : null;
+
+  const explicitSpecialRoutes: SpecialRoutes | null =
+    options.routes && !isCompiledRouteArray(options.routes)
+      ? extractSpecialRoutes(options.routes)
       : null;
 
   // 1. Wrap every request in AsyncLocalStorage so `req`, `cookies`, `createSession()`, & `head()` work everywhere
@@ -695,19 +761,73 @@ export function createServer(options: CreateServerOptions = {}): Hono<any> {
   // 6. Mount Nested SSR Route Handler (supports both explicit `options.routes` and Vite auto-discovered routes)
   app.get("*", async (c) => {
     const compiledRoutes = explicitRoutes ?? defaultRegisteredRoutes ?? [];
-    if (compiledRoutes.length === 0) {
+    const specialRoutes = explicitRoutes !== null ? explicitSpecialRoutes : defaultSpecialRoutes;
+    const notFoundComp = options.notFoundComponent ?? specialRoutes?.notFound;
+    const errorComp = options.errorComponent ?? specialRoutes?.error;
+
+    // Collect production + dev stylesheet `<link>` tags for zero-FOUC first paint
+    let devStyles: string[] = [];
+    if (!isProductionMode()) {
+      const devStyleHeader = c.req.header("x-c7t-dev-styles");
+      if (devStyleHeader) {
+        try {
+          const parsedStyles = JSON.parse(devStyleHeader);
+          if (Array.isArray(parsedStyles)) devStyles = parsedStyles;
+        } catch {
+          // Ignore malformed dev header
+        }
+      }
+    }
+    const styleLinks = renderStylesheetLinks([
+      ...(options.styles ?? defaultProdStyles),
+      ...devStyles,
+    ]);
+    const baseHead = styleLinks + (options.document?.head ?? "");
+
+    const renderCustom404 = async (): Promise<Response> => {
+      const parsed = new URL(c.req.url, "http://c7t.local");
+      const leaf = _comp(notFoundComp!, { pathname: parsed.pathname });
+      const view404 =
+        !options.notFoundComponent && specialRoutes?.rootLayout
+          ? _comp(specialRoutes.rootLayout, {
+              pathname: parsed.pathname,
+              params: {},
+              search: parsed.searchParams,
+              children: _comp(Outlet, { depth: 0, children: leaf }),
+            })
+          : leaf;
+      let customTitle = options.document?.title ?? "404 — Not Found";
+      let renderedMeta = "";
+      const sync404Head = () => {
+        const store = requestAls.getStore();
+        if (!store) return;
+        if (store.headState.title !== undefined) customTitle = store.headState.title;
+        renderedMeta = renderCollectedHeadTags(store.headState);
+      };
+      const bodyHtml = await runWithRequestContext(
+        c,
+        () => renderToStringAsync(view404, { revive: false }),
+        undefined,
+        sync404Head,
+      );
+      sync404Head();
+      const lang = options.document?.lang ?? "en";
+      const doc404 =
+        `<!doctype html><html lang="${lang}"><head><meta charset="utf-8" />` +
+        `<meta name="viewport" content="width=device-width, initial-scale=1" />` +
+        `<title>${escapeTitleHtml(customTitle)}</title>${baseHead}${renderedMeta}</head>` +
+        `<body><div id="app">${bodyHtml}</div></body></html>`;
+      return c.html(doc404, 404);
+    };
+
+    if (compiledRoutes.length === 0 && !notFoundComp) {
       return c.text("Not Found", 404);
     }
 
     const match = matchNestedRoutes(compiledRoutes, c.req.url);
     if (!match) {
-      if (options.notFoundComponent) {
-        const parsed = new URL(c.req.url, "http://c7t.local");
-        const html = await renderToStringAsync(
-          _comp(options.notFoundComponent, { pathname: parsed.pathname }),
-          { revive: false },
-        );
-        return c.html(html, 404);
+      if (notFoundComp) {
+        return renderCustom404();
       }
       return c.text("Not Found", 404);
     }
@@ -717,7 +837,6 @@ export function createServer(options: CreateServerOptions = {}): Hono<any> {
       ? { ...DEFAULT_DEV_MANIFEST, "@fierst/blokd/revive": defaultClientRevivalUrl }
       : DEFAULT_DEV_MANIFEST;
 
-    const baseHead = options.document?.head ?? "";
     const extraClientScript =
       match.csr !== false && options.document?.clientEntryUrl
         ? `<script type="module" src="${options.document.clientEntryUrl}"></script>`
@@ -729,7 +848,8 @@ export function createServer(options: CreateServerOptions = {}): Hono<any> {
       ...options.document,
       revive: resolvedRevive,
       head: baseHead + extraClientScript,
-      manifest: options.manifest ?? options.document?.manifest ?? devManifest,
+      manifest:
+        options.manifest ?? options.document?.manifest ?? defaultProdManifest ?? devManifest,
       receipts,
     };
     if (match.csr !== false && options.document?.clientEntryUrl) {
@@ -746,7 +866,7 @@ export function createServer(options: CreateServerOptions = {}): Hono<any> {
       docOpts.head = baseHead + renderedMeta + extraClientScript;
     };
 
-    const rootView: View = buildMatchedRouteView(match);
+    const rootView: View = buildMatchedRouteView(match, 0, errorComp);
 
     if (ssrMode === "string") {
       try {
@@ -777,6 +897,7 @@ export function createServer(options: CreateServerOptions = {}): Hono<any> {
           return c.redirect(err.location, err.status);
         }
         if (err instanceof HttpStatusError) {
+          if (err.status === 404 && notFoundComp) return renderCustom404();
           return c.text(err.message, err.status as 404);
         }
         throw err;
@@ -828,6 +949,7 @@ export function createServer(options: CreateServerOptions = {}): Hono<any> {
         return c.redirect(err.location, err.status);
       }
       if (err instanceof HttpStatusError) {
+        if (err.status === 404 && notFoundComp) return renderCustom404();
         return c.text(err.message, err.status as 404);
       }
       throw err;

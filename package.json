@@ -1,20 +1,22 @@
 {
   "name": "@fierst/c7t",
-  "version": "0.1.0",
+  "version": "1.0.0-beta.1",
   "private": true,
-  "description": "c7t (Construct) — Full-stack generator meta-framework built on @fierst/blokd, Hono, and Vite+ with deterministic State Receipts, dual-protocol server() callables, and bidirectional NDJSON streaming.",
+  "description": "c7t (Construct) — Full-stack generator meta-framework built on @fierst/blokd, Hono, and Vite+ with deterministic State Receipts, dual-protocol server() callables, hybrid SSG, and bidirectional NDJSON streaming.",
   "license": "MIT",
   "author": "Fierst LLC <hello@fierst.dev>",
   "bin": {
-    "c7t": "./bin/create.mjs",
+    "c7t": "./bin/c7t.mjs",
     "create-c7t": "./bin/create.mjs"
   },
   "files": [
     "dist",
+    "docs",
     "bin",
     "template",
     "llms.txt",
-    "README.md"
+    "README.md",
+    "CHANGELOG.md"
   ],
   "type": "module",
   "sideEffects": false,
@@ -47,6 +49,18 @@
       "types": "./dist/adapters/cloudflare.d.mts",
       "import": "./dist/adapters/cloudflare.mjs"
     },
+    "./vercel": {
+      "types": "./dist/adapters/vercel.d.mts",
+      "import": "./dist/adapters/vercel.mjs"
+    },
+    "./bun": {
+      "types": "./dist/adapters/bun.d.mts",
+      "import": "./dist/adapters/bun.mjs"
+    },
+    "./static": {
+      "types": "./dist/adapters/static.d.mts",
+      "import": "./dist/adapters/static.mjs"
+    },
     "./vite": {
       "types": "./dist/vite.d.mts",
       "import": "./dist/vite.mjs"
@@ -58,6 +72,7 @@
     "test": "vp test",
     "test:node": "vp test --project=node",
     "test:browser": "vp test --project=browser",
+    "test:smoke": "node tests/production-smoke.mjs",
     "check": "vp check",
     "lint": "vp lint",
     "fmt": "vp fmt"

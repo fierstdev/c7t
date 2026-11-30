@@ -21,6 +21,9 @@
       "@fierst/c7t/ssg": ["./src/ssg.ts"],
       "@fierst/c7t/node": ["./src/adapters/node.ts"],
       "@fierst/c7t/cloudflare": ["./src/adapters/cloudflare.ts"],
+      "@fierst/c7t/vercel": ["./src/adapters/vercel.ts"],
+      "@fierst/c7t/bun": ["./src/adapters/bun.ts"],
+      "@fierst/c7t/static": ["./src/adapters/static.ts"],
       "@fierst/c7t/vite": ["./src/vite.ts"]
     }
   },

@@ -19,6 +19,7 @@ export default function* HomePage() {
     <main>
       <h1>Construct (c7t)</h1>
       <form
+        class="note-form"
         onSubmit={async (e) => {
           e.preventDefault();
           if (!draft.trim()) return;
