@@ -10,8 +10,8 @@
     "check": "vp check"
   },
   "dependencies": {
-    "@fierst/blokd": "^1.3.0-beta.1",
-    "@fierst/c7t": "^1.0.0-beta.1",
+    "@fierst/blokd": "^1.3.0",
+    "@fierst/c7t": "^1.0.0",
     "hono": "^4.7.0"
   },
   "devDependencies": {

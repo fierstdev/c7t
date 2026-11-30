@@ -12,7 +12,7 @@ import { buildStaticSite } from "@fierst/c7t/static";
 import { buildVercelOutput } from "@fierst/c7t/vercel";
 import { createBunFetchHandler } from "@fierst/c7t/bun";
 
-describe("v1.0.0-beta adapters, error sanitization, 404/error conventions, and CSS links", () => {
+describe("v1.0.0 adapters, error sanitization, 404/error conventions, and CSS links", () => {
   it("masks unexpected 500 RPC & stream errors in production while preserving ValidationError and HttpStatusError", async () => {
     const prevEnv = process.env.NODE_ENV;
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});

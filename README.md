@@ -48,11 +48,11 @@ Browse the [documentation index](./docs/README.md), jump straight into a guide, 
 7. [07. Databases, `defineDb()`, and Drizzle ORM](./docs/guides/07-databases-and-drizzle.md)
 
 - [Complete API Reference & Troubleshooting](./docs/reference.md)
-- [Changelog (`v1.0.0-beta.1`)](./CHANGELOG.md)
+- [Changelog (`v1.0.0`)](./CHANGELOG.md)
 
 ---
 
-## Repository Commands (`c:\dev\Fierst LLC\meta`)
+## Repository Commands
 
 ```bash
 npm run check         # Oxfmt + Oxlint + TypeScript type-check (0 warnings, 0 errors)
