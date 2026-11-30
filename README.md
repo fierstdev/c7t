@@ -48,7 +48,7 @@ Browse the [documentation index](./docs/README.md), jump straight into a guide, 
 7. [07. Databases, `defineDb()`, and Drizzle ORM](./docs/guides/07-databases-and-drizzle.md)
 
 - [Complete API Reference & Troubleshooting](./docs/reference.md)
-- [Changelog (`v1.0.1`)](./CHANGELOG.md)
+- [Changelog (`v1.0.2`)](./CHANGELOG.md)
 
 ---
 

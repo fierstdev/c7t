@@ -4,6 +4,14 @@ All notable changes to **`@fierst/c7t` ("Construct")** are documented in this fi
 
 ---
 
+## [1.0.2] - 2026-11-30
+
+### Fixed
+
+- **CSS Side-Effect & Module Type Declarations:** Export ambient `*.css` and `*.module.css` module declarations directly from `@fierst/c7t` and include `src/env.d.ts` + `"vite-plus/client"` types in the `c7t create` starter template so TypeScript 6 `noUncheckedSideEffectImports` checks (`import "../styles.css"`) pass out of the box.
+
+---
+
 ## [1.0.1] - 2026-11-30
 
 ### Fixed

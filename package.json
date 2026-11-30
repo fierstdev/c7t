@@ -1,6 +1,6 @@
 {
   "name": "@fierst/c7t",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "c7t (Construct) — Full-stack generator meta-framework built on @fierst/blokd, Hono, and Vite+ with deterministic State Receipts, dual-protocol server() callables, hybrid SSG, and bidirectional NDJSON streaming.",
   "keywords": [
     "blokd",
@@ -37,6 +37,7 @@
     "docs",
     "bin",
     "template",
+    "env.d.ts",
     "llms.txt",
     "README.md",
     "CHANGELOG.md",
@@ -88,6 +89,9 @@
     "./vite": {
       "types": "./dist/vite.d.mts",
       "import": "./dist/vite.mjs"
+    },
+    "./env": {
+      "types": "./env.d.ts"
     },
     "./create": "./bin/create.mjs"
   },

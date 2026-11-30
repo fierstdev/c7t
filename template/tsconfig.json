@@ -12,7 +12,7 @@
     "allowImportingTsExtensions": true,
     "verbatimModuleSyntax": true,
     "skipLibCheck": true,
-    "types": ["node"]
+    "types": ["node", "vite-plus/client", "@fierst/c7t/env"]
   },
   "include": ["src", "vite.config.ts"]
 }

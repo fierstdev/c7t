@@ -8,7 +8,7 @@
 //   6. Custom `src/routes/404.tsx` rendered inside root `layout.tsx` with HTTP 404
 
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, execSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -39,10 +39,15 @@ try {
   // Add a pure stateless page (with ZERO `csr` or `prerender` exports) to verify automatic 0-JS output
   fs.writeFileSync(
     path.join(appDir, "src/routes/terms.tsx"),
-    `import { head } from "@fierst/c7t";\n` +
+    `import { head } from "@fierst/c7t";\n\n` +
       `export default function TermsPage() {\n` +
       `  head({ title: "Terms" });\n` +
-      `  return <main><h1>Terms of Service</h1><p>Zero JS needed.</p></main>;\n` +
+      `  return (\n` +
+      `    <main>\n` +
+      `      <h1>Terms of Service</h1>\n` +
+      `      <p>Zero JS needed.</p>\n` +
+      `    </main>\n` +
+      `  );\n` +
       `}\n`,
     "utf-8",
   );
@@ -58,6 +63,12 @@ try {
       linkPkg(nm, dep, candidate);
     }
   }
+
+  // 2.25 Verify `vp check` (format + lint + TypeScript typecheck, including `import "../styles.css"`) passes with 0 errors/warnings on the scaffolded app!
+  execSync("vp check", {
+    cwd: appDir,
+    stdio: "inherit",
+  });
 
   // 2.5 Boot real Vite+ dev server (`vp dev` without `index.html`) and verify `/` + RPC + `/about` + `404` in Chromium
   const prevCwd = process.cwd();
