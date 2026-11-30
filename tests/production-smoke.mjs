@@ -59,6 +59,67 @@ try {
     }
   }
 
+  // 2.5 Boot real Vite+ dev server (`vp dev` without `index.html`) and verify `/` + RPC + `/about` + `404` in Chromium
+  const prevCwd = process.cwd();
+  process.chdir(appDir);
+  const { createServer: createViteDevServer } = await import(
+    pathToFileURL(path.join(metaRoot, "node_modules/vite-plus/dist/node/index.js")).href
+  ).catch(() => import("vite-plus"));
+  const devServer = await createViteDevServer({
+    root: appDir,
+    server: { port: 0, host: "127.0.0.1" },
+  });
+  await devServer.listen();
+  try {
+    const devAddr = devServer.httpServer?.address();
+    const devPort = typeof devAddr === "object" && devAddr ? devAddr.port : 0;
+    const devUrl = `http://127.0.0.1:${devPort}`;
+
+    const devHomeRes = await fetch(`${devUrl}/`, { headers: { accept: "text/html" } });
+    assert.equal(
+      devHomeRes.status,
+      200,
+      "Expected HTTP 200 on GET / in vp dev (not 404 /index.html)",
+    );
+    const devHomeHtml = await devHomeRes.text();
+    assert(
+      devHomeHtml.includes("Construct (c7t)"),
+      "Expected index.tsx SSR HTML on GET / in vp dev",
+    );
+    assert(devHomeHtml.includes("/@vite/client"), "Expected /@vite/client HMR script in vp dev");
+
+    const devMissRes = await fetch(`${devUrl}/definitely-missing`, {
+      headers: { accept: "text/html" },
+    });
+    assert.equal(devMissRes.status, 404, "Expected HTTP 404 on unknown route in vp dev");
+
+    const devBrowser = await chromium.launch({ headless: true });
+    try {
+      const devPage = await devBrowser.newPage();
+      await devPage.goto(`${devUrl}/`, { waitUntil: "networkidle" });
+      const devHeading = await devPage.locator("h1").textContent();
+      assert.equal(devHeading, "Construct (c7t)");
+      const devNavDisplay = await devPage.evaluate(
+        () => getComputedStyle(document.querySelector(".app-nav")).display,
+      );
+      assert.equal(devNavDisplay, "flex", "Expected zero-FOUC dev styles (.app-nav) on GET /");
+
+      await devPage.fill('input[placeholder="Write a note..."]', "Dev server works");
+      await devPage.click('button[type="submit"]');
+      await devPage.waitForFunction(() => document.body.textContent?.includes("Dev server works"));
+
+      await devPage.click('a[href="/about"]');
+      await devPage.waitForFunction(() =>
+        document.body.textContent?.includes("Prerendered at build time"),
+      );
+    } finally {
+      await devBrowser.close();
+    }
+  } finally {
+    await devServer.close();
+    process.chdir(prevCwd);
+  }
+
   // 3. Run real 3-stage `c7t build` (`dist/client` -> `dist/server` -> SSG prerender + Node adapter)
   execFileSync(process.execPath, [path.join(metaRoot, "bin/c7t.mjs"), "build"], {
     cwd: appDir,

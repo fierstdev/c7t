@@ -4,6 +4,15 @@ All notable changes to **`@fierst/c7t` ("Construct")** are documented in this fi
 
 ---
 
+## [1.0.1] - 2026-11-30
+
+### Fixed
+
+- **Vite+ Dev Server Routing (`npm run dev` / `vp dev`):** Configure `appType: "custom"` automatically when no root `index.html` is present and resolve dev SSR requests from `req.originalUrl` so Vite's SPA fallback middleware never rewrites `/` or nested routes to `/index.html`.
+- **Dev HMR & Live Route Discovery:** Inject `/@vite/client` in `vp dev` HTML heads for live CSS hot-reloading and error overlays, collect SSR environment styles across Vite 8 module graphs, and automatically invalidate `virtual:c7t/routes` when files are added or removed under `src/routes/**`.
+
+---
+
 ## [1.0.0] - 2026-11-30
 
 Initial release of **`c7t` ("Construct" — `@fierst/c7t`)** — Fierst LLC's full-stack generator meta-framework built on `@fierst/blokd` (`>=1.3.0`), Hono, and Vite+ (`vp`).

@@ -1,6 +1,6 @@
 {
   "name": "@fierst/c7t",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "c7t (Construct) — Full-stack generator meta-framework built on @fierst/blokd, Hono, and Vite+ with deterministic State Receipts, dual-protocol server() callables, hybrid SSG, and bidirectional NDJSON streaming.",
   "keywords": [
     "blokd",

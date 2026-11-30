@@ -726,18 +726,23 @@ function shouldBypassDevSsr(urlPath: string): boolean {
 
 function collectDevStylesFromGraph(viteServer: any): string[] {
   const styles: string[] = [];
-  const idMap: Map<string, any> | undefined = viteServer?.moduleGraph?.idToModuleMap;
-  if (!idMap) return styles;
+  const maps: (Map<string, any> | undefined)[] = [
+    viteServer?.moduleGraph?.idToModuleMap,
+    viteServer?.environments?.ssr?.moduleGraph?.idToModuleMap,
+  ];
   const seen = new Set<string>();
-  for (const mod of idMap.values()) {
-    const url: string | undefined = mod?.url;
-    if (!url || typeof url !== "string") continue;
-    const clean = url.split("?")[0];
-    if (!clean.endsWith(".css")) continue;
-    const directHref = url.includes("?") ? `${url}&direct` : `${url}?direct`;
-    if (seen.has(directHref)) continue;
-    seen.add(directHref);
-    styles.push(directHref);
+  for (const idMap of maps) {
+    if (!idMap) continue;
+    for (const mod of idMap.values()) {
+      const url: string | undefined = mod?.url;
+      if (!url || typeof url !== "string") continue;
+      const clean = url.split("?")[0];
+      if (!clean.endsWith(".css")) continue;
+      const directHref = url.includes("?") ? `${url}&direct` : `${url}?direct`;
+      if (seen.has(directHref)) continue;
+      seen.add(directHref);
+      styles.push(directHref);
+    }
   }
   return styles;
 }
@@ -837,16 +842,29 @@ export function c7t(options: C7tPluginOptions = {}): any[] {
     name: "c7t:compiler",
     enforce: "pre" as const,
     __c7tOptions: options,
-    config(userConfig: any, env: { command?: string; isSsrBuild?: boolean }) {
+    config(userConfig: any, env: { command?: string; mode?: string; isSsrBuild?: boolean }) {
+      const cfgRoot = userConfig.root ?? process.cwd();
+      const hasIndexHtml = existsSync(join(cfgRoot, "index.html"));
+      const mode = userConfig.mode ?? env.mode;
       const patch: Record<string, any> = {
         resolve: {
           dedupe: ["@fierst/blokd", "@fierst/c7t"],
         },
       };
+      if (mode !== "test" && !hasIndexHtml && !userConfig.appType) {
+        patch.appType = "custom";
+      }
+      if (env.command === "serve" && mode !== "test") {
+        const prebundle = ["@fierst/blokd", "@fierst/blokd/revive"];
+        if (existsSync(join(cfgRoot, "node_modules", "@fierst", "c7t", "package.json"))) {
+          prebundle.push("@fierst/c7t", "@fierst/c7t/client", "@fierst/c7t/router");
+        }
+        patch.optimizeDeps = {
+          include: prebundle,
+        };
+      }
       if (env.command === "build" && !env.isSsrBuild && !userConfig.build?.ssr) {
-        const cfgRoot = userConfig.root ?? process.cwd();
         const hasInput = Boolean(userConfig.build?.rollupOptions?.input);
-        const hasIndexHtml = existsSync(join(cfgRoot, "index.html"));
         if (!hasInput && !hasIndexHtml) {
           patch.build = {
             rollupOptions: {
@@ -1020,10 +1038,32 @@ export function c7t(options: C7tPluginOptions = {}): any[] {
     },
     configureServer(viteServer: any) {
       if (!options.serverEntry && viteServer.config?.mode === "test") return;
+
+      // Invalidate virtual route manifests whenever route files are added or removed in dev
+      const absRoutesPrefix = join(rootDir || process.cwd(), routesDirRel).replace(/\\/g, "/");
+      const invalidateVirtualRoutes = (filePath: string) => {
+        const norm = filePath.replace(/\\/g, "/");
+        if (!norm.startsWith(absRoutesPrefix)) return;
+        for (const graph of [
+          viteServer.moduleGraph,
+          viteServer.environments?.ssr?.moduleGraph,
+          viteServer.environments?.client?.moduleGraph,
+        ]) {
+          if (!graph || typeof graph.getModuleById !== "function") continue;
+          for (const vid of [resolvedVirtualRoutesId, resolvedVirtualDefaultServerId]) {
+            const mod = graph.getModuleById(vid);
+            if (mod) graph.invalidateModule(mod);
+          }
+        }
+        viteServer.ws?.send?.({ type: "full-reload" });
+      };
+      viteServer.watcher?.on?.("add", invalidateVirtualRoutes);
+      viteServer.watcher?.on?.("unlink", invalidateVirtualRoutes);
+
       return () => {
         viteServer.middlewares.use(async (nodeReq: any, nodeRes: any, next: any) => {
-          const rawUrl: string = nodeReq.url || "/";
-          if (!rawUrl.startsWith("/_c7t/") && shouldBypassDevSsr(rawUrl)) {
+          const reqUrl: string = nodeReq.originalUrl || nodeReq.url || "/";
+          if (!reqUrl.startsWith("/_c7t/") && shouldBypassDevSsr(reqUrl)) {
             return next();
           }
           const targetEntry = resolveServerEntryPath();
@@ -1036,7 +1076,7 @@ export function c7t(options: C7tPluginOptions = {}): any[] {
 
             const protocol = nodeReq.socket?.encrypted ? "https" : "http";
             const host = nodeReq.headers.host || "localhost";
-            const url = `${protocol}://${host}${nodeReq.url || "/"}`;
+            const url = `${protocol}://${host}${reqUrl}`;
             const method = nodeReq.method || "GET";
             const hasBody = method !== "GET" && method !== "HEAD";
 
@@ -1050,6 +1090,8 @@ export function c7t(options: C7tPluginOptions = {}): any[] {
             if (devStyles.length > 0) {
               reqHeaders.set("x-c7t-dev-styles", JSON.stringify(devStyles));
             }
+            const cleanBase = base.endsWith("/") ? base : base + "/";
+            reqHeaders.set("x-c7t-dev-vite-client", `${cleanBase}@vite/client`);
 
             const webReq = new Request(url, {
               method,

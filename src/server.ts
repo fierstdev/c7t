@@ -801,6 +801,7 @@ export function createServer(options: CreateServerOptions = {}): Hono<any> {
 
     // Collect production + dev stylesheet `<link>` tags for zero-FOUC first paint
     let devStyles: string[] = [];
+    let devViteClientScript = "";
     if (!isProductionMode()) {
       const devStyleHeader = c.req.header("x-c7t-dev-styles");
       if (devStyleHeader) {
@@ -811,12 +812,16 @@ export function createServer(options: CreateServerOptions = {}): Hono<any> {
           // Ignore malformed dev header
         }
       }
+      const devViteClientHref = c.req.header("x-c7t-dev-vite-client");
+      if (devViteClientHref) {
+        devViteClientScript = `<script type="module" src="${escapeTitleHtml(devViteClientHref)}"></script>`;
+      }
     }
     const styleLinks = renderStylesheetLinks([
       ...(options.styles ?? defaultProdStyles),
       ...devStyles,
     ]);
-    const baseHead = styleLinks + (options.document?.head ?? "");
+    const baseHead = devViteClientScript + styleLinks + (options.document?.head ?? "");
 
     const renderCustom404 = async (): Promise<Response> => {
       const parsed = new URL(c.req.url, "http://c7t.local");
