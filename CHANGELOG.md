@@ -32,7 +32,7 @@ Initial public beta release of **`c7t` ("Construct" — `@fierst/c7t`)** — Fie
   - `defineEnv({ server, public })` Standard Schema environment validator across Cloudflare `req.env`, `process.env`, and `import.meta.env`.
   - Built-in `Origin` / `Sec-Fetch-Site` CSRF guard, SHA-256 production RPC ID hashing, and `NODE_ENV="production"` `500` error masking.
 - **Complete SSG Engine, 3-Stage `c7t build` CLI, & 5 Official Adapters:**
-  - `@fierst/c7t/ssg` (`prerenderApp`) supporting hybrid `export const prerender = true | (() => [...])` and full static `mode: "all"`, `<a href>` link crawling, broken-link detection, `__c7t.json` static receipt sidecars, static XML/RSS endpoints, `export const csr = false` 0-KB JS pages, and build-time dynamic cookie guardrails.
+  - `@fierst/c7t/ssg` (`prerenderApp`) supporting hybrid `export const prerender = true | false | (() => [...])` and full static `mode: "all"`, cascading `prerender` & `csr` inheritance (`c7t()` config -> `layout.tsx` -> leaf route), automatic `csr: "auto"` default (0 `<script>` tags when 0 islands render; automatic lazy revival when 1+ islands render) plus `csr: "islands"` MPA mode, `<a href>` link crawling, broken-link detection, `__c7t.json` static receipt sidecars, static XML/RSS endpoints, and build-time dynamic cookie guardrails.
   - Unified `c7t` CLI (`c7t create`, `c7t build`, `c7t start`) and programmatic `buildApp()` pipeline.
   - Official adapters: `@fierst/c7t/node`, `@fierst/c7t/cloudflare`, `@fierst/c7t/vercel` (Build Output API v3), `@fierst/c7t/bun`, and `@fierst/c7t/static`.
   - Complete documentation suite (`docs/guides/01–06`, `docs/reference.md`, and generated `llms.txt` handbook) plus end-to-end Chromium production smoke test (`npm run test:smoke`).

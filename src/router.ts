@@ -46,15 +46,33 @@ export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | 
 
 export type ApiRouteHandler = (c: any) => Response | Promise<Response>;
 
+/**
+ * Client-side JavaScript mode for a route, layout subtree, or entire application:
+ * - `'auto'` (default): Emits **0 `<script>` tags (0 KB JS)** when zero interactive islands render on the page,
+ *   and automatically loads lazy island revival + nested client routing when 1+ islands render.
+ * - `'islands'`: Astro-style MPA mode — emits **0 KB JS** when zero islands render, and loads ONLY the lightweight
+ *   island + State Receipt loader (no SPA router) when 1+ islands render.
+ * - `true`: Always include the client SPA router + lazy revival bootstrap.
+ * - `false`: Strict 0-JS lock — omit all island markers and `<script>` tags on this route.
+ */
+export type CsrMode = boolean | "auto" | "islands";
+
+export interface BuildRoutesOptions {
+  /** Default `prerender` flag inherited by routes that don't specify `prerender` (default: `false`) */
+  prerender?: boolean;
+  /** Default `csr` mode inherited by routes that don't specify `csr` (default: `'auto'`) */
+  csr?: CsrMode;
+}
+
 export interface RouteModuleEntry {
   /** Route file path relative to routes root (e.g. 'layout.tsx', 'index.tsx', 'projects/[id].tsx', 'api/stripe.ts') */
   readonly file: string;
   readonly component?: ComponentFn<any>;
   readonly load?: () => Promise<any>;
-  /** Opt-in static prerendering (`true` or async param generator `() => [{ id: 'alpha' }]`) */
+  /** Static prerendering (`true`, `false` to opt out of global prerendering, or async param generator `() => [{ id: 'alpha' }]`) */
   readonly prerender?: boolean | (() => any[] | Promise<any[]>);
-  /** Set `false` to emit pure 0-KB JS static HTML with zero island/revival scripts */
-  readonly csr?: boolean;
+  /** Client rendering mode (`'auto'`, `'islands'`, `true`, or `false`) */
+  readonly csr?: CsrMode;
   /** File-system HTTP verb handlers (`export async function GET(c)`, `POST(c)`, etc.) */
   readonly handlers?: Partial<Record<HttpMethod, ApiRouteHandler>>;
 }
@@ -76,8 +94,8 @@ export interface CompiledRoute {
   readonly layouts: readonly LayoutEntry[];
   readonly page: ComponentFn<any>;
   readonly pageLoad?: () => Promise<any>;
-  readonly prerender?: boolean;
-  readonly csr?: boolean;
+  readonly prerender: boolean;
+  readonly csr: CsrMode;
 }
 
 export interface LayoutEntry {
@@ -85,6 +103,8 @@ export interface LayoutEntry {
   readonly prefix: string;
   readonly component: ComponentFn<any>;
   readonly load?: () => Promise<any>;
+  readonly prerender?: boolean;
+  readonly csr?: CsrMode;
 }
 
 export interface MatchedSegment {
@@ -100,8 +120,8 @@ export interface NestedRouteMatch {
   readonly search: URLSearchParams;
   readonly params: Record<string, string>;
   readonly stack: readonly MatchedSegment[];
-  readonly prerender?: boolean;
-  readonly csr?: boolean;
+  readonly prerender: boolean;
+  readonly csr: CsrMode;
 }
 
 export interface C7tRouteInfo {
@@ -212,7 +232,10 @@ export function extractSpecialRoutes(entries: readonly RouteModuleEntry[]): Spec
  * Compile a list of route module entries (`layout.tsx`, `(group)/layout.tsx`, `index.tsx`, `projects/[id].tsx`, `[...all].tsx`)
  * into a specificity-ordered nested route table.
  */
-export function buildRoutes(entries: readonly RouteModuleEntry[]): CompiledRoute[] {
+export function buildRoutes(
+  entries: readonly RouteModuleEntry[],
+  defaults: BuildRoutesOptions = {},
+): CompiledRoute[] {
   const layoutMap = new Map<string, LayoutEntry>();
   const pageEntries: {
     cleanPath: string;
@@ -238,6 +261,8 @@ export function buildRoutes(entries: readonly RouteModuleEntry[]): CompiledRoute
         prefix,
         component: entry.component,
         load: entry.load,
+        prerender: entry.prerender !== undefined ? Boolean(entry.prerender) : undefined,
+        csr: entry.csr,
       });
       continue;
     }
@@ -277,6 +302,20 @@ export function buildRoutes(entries: readonly RouteModuleEntry[]): CompiledRoute
         if (l) layouts.push(l);
       }
 
+      // Cascade `prerender` and `csr` from project defaults -> ancestor layouts -> leaf page!
+      let resolvedPrerender: boolean = defaults.prerender ?? false;
+      let resolvedCsr: CsrMode = defaults.csr ?? "auto";
+      for (const l of layouts) {
+        if (l.prerender !== undefined) resolvedPrerender = l.prerender;
+        if (l.csr !== undefined) resolvedCsr = l.csr;
+      }
+      if (entry.prerender !== undefined) {
+        resolvedPrerender = Boolean(entry.prerender);
+      }
+      if (entry.csr !== undefined) {
+        resolvedCsr = entry.csr;
+      }
+
       return {
         id: `page:${cleanPath}`,
         pattern,
@@ -286,8 +325,8 @@ export function buildRoutes(entries: readonly RouteModuleEntry[]): CompiledRoute
         layouts,
         page: entry.component!,
         pageLoad: entry.load,
-        prerender: Boolean(entry.prerender),
-        csr: entry.csr,
+        prerender: resolvedPrerender,
+        csr: resolvedCsr,
       };
     },
   );
@@ -328,7 +367,7 @@ export function buildApiRoutes(entries: readonly RouteModuleEntry[]): CompiledAp
       id: `api:${clean}`,
       honoPath: pattern,
       score,
-      prerender: Boolean(entry.prerender),
+      prerender: entry.prerender !== undefined ? Boolean(entry.prerender) : undefined,
       handlers: activeHandlers,
     });
   }

@@ -75,20 +75,43 @@ For every prerendered route (e.g. `/blog/hello`), `c7t build` writes **two** sta
 
 ---
 
-## 2. Pure 0-KB JS Pages (`export const csr = false`)
+## 2. Automatic Zero-JS Pages (`csr: "auto"`) & Cascading Route Defaults
 
-For legal pages, changelogs, or documentation pages that require zero client-side JavaScript or router scripts, export `csr = false`:
+Out of the box, `c7t` defaults to **`csr: "auto"`** across every route—meaning **you almost never need to write `export const csr = false`!**
+
+### How `csr` Modes Work
+
+| `csr` Value                              | Behavior                                                                                                                                                                                                                                                                                                                                |
+| ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **`"auto"`** _(Universal Default)_       | Inspects what actually rendered on SSR: if **0 `<blokd-island>`s** rendered (plain stateless `function` layout + page), `c7t` automatically emits **0 `<script>` tags (0.00 kB JS)**. If **1+ `<blokd-island>`s** rendered (`function*`, `onClick`, `bind:*`), `c7t` automatically attaches the lazy-revival + nested router bootstrap. |
+| **`"islands"`** _(Astro-style MPA Mode)_ | Emits **0.00 kB JS** when 0 islands render, and loads **only** the ~1.3 kB island + State Receipt loader (no SPA router bundle) when 1+ islands render—using native browser MPA navigation on `<a href>`.                                                                                                                               |
+| **`true`**                               | Always include the client SPA router + lazy revival bootstrap, even on purely stateless pages.                                                                                                                                                                                                                                          |
+| **`false`**                              | Strict 0-JS lock — omit all island markers and `<script>` tags even if a stateful component rendered.                                                                                                                                                                                                                                   |
+
+### Cascading `prerender` & `csr` Inheritance (`vite.config.ts` -> `layout.tsx` -> `route.tsx`)
+
+Both `prerender` and `csr` cascade cleanly from **project config -> ancestor `layout.tsx` -> leaf `route.tsx`**, so you never repeat flags across dozens of files:
+
+1. **Pure Static Marketing / Docs Site (`staticAdapter()`):**
+   - `staticAdapter()` automatically sets the site-wide default to `prerender: true`, while `csr: "auto"` emits **0 KB JS** on every static page and wakes `function*` islands automatically—**zero flags needed in any route file!**
+2. **Marketing-Heavy Hybrid Site (`c7t({ prerender: true, csr: "islands" })`):**
+   - Every static route prerenders with 0-JS-by-default MPA islands, and your 1–2 live dynamic routes simply opt out with one line:
+     ```tsx
+     // src/routes/portal.tsx — stays live SSR while the rest of the site prerenders!
+     export const prerender = false;
+     export const csr = true;
+     ```
+3. **Mixed SaaS + Marketing Monolith via Pathless Group Layouts:**
+   - Set `export const prerender = true; export const csr = "islands";` once inside `src/routes/(marketing)/layout.tsx`, and every page inside `(marketing)/` becomes static + 0-JS-unless-interactive, while `src/routes/(app)/layout.tsx` stays live dynamic SSR + SPA!
 
 ```tsx
-// src/routes/terms.tsx
-export const prerender = true;
-export const csr = false;
-
+// src/routes/terms.tsx — 0 flags needed!
+// Plain `function` + stateless layout => 0 <blokd-island>s => 0 <script> tags emitted automatically!
 export default function TermsOfService() {
   return (
     <main>
       <h1>Terms of Service</h1>
-      <p>100% pure HTML & CSS — zero script tags emitted.</p>
+      <p>100% pure HTML & CSS — zero script tags emitted automatically.</p>
     </main>
   );
 }

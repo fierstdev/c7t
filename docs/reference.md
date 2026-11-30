@@ -66,14 +66,14 @@ Server-only module (importing runtime bindings outside `server(...)` in client c
 
 ## 4. Vite+ Compiler, Build Pipeline, & CLI (`@fierst/c7t/vite` & `c7t`)
 
-| Export / Command                                             | Description                                                                                                        |
-| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ |
-| `c7t(options?)`                                              | Default & named Vite+ plugin (`routesDir`, `serverEntry`, `hashIds`, `adapter`, `prerender`, `blokd`).             |
-| `buildApp(options?)`                                         | Programmatic 3-stage production builder (`{ root?, adapter?, prerender?, logLevel? }`) returning `BuildAppResult`. |
-| `compileC7tModule(code, opts)`                               | Low-level Oxc AST transform for `*.server.ts` and colocated `server()` / `prerender` stripping.                    |
-| `c7t <dir> [--db=sqlite\|postgres\|d1]` / `c7t create <dir>` | Scaffold a new `c7t` starter project (with optional Drizzle + `drizzle-valibot` database setup).                   |
-| `c7t build [--adapter=<t>] [--prerender=all\|marked\|false]` | Run Client -> SSR -> SSG + Adapter build pipeline.                                                                 |
-| `c7t start [--port=3000]`                                    | Boot `dist/server/start.mjs` in production mode.                                                                   |
+| Export / Command                                             | Description                                                                                                                                                                   |
+| ------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `c7t(options?)`                                              | Default & named Vite+ plugin (`routesDir`, `serverEntry`, `hashIds`, `adapter`, `prerender?: boolean \| "marked" \| "all"`, `csr?: "auto" \| "islands" \| boolean`, `blokd`). |
+| `buildApp(options?)`                                         | Programmatic 3-stage production builder (`{ root?, adapter?, prerender?, logLevel? }`) returning `BuildAppResult`.                                                            |
+| `compileC7tModule(code, opts)`                               | Low-level Oxc AST transform for `*.server.ts` and colocated `server()` / `prerender` stripping.                                                                               |
+| `c7t <dir> [--db=sqlite\|postgres\|d1]` / `c7t create <dir>` | Scaffold a new `c7t` starter project (with optional Drizzle + `drizzle-valibot` database setup).                                                                              |
+| `c7t build [--adapter=<t>] [--prerender=all\|marked\|false]` | Run Client -> SSR -> SSG + Adapter build pipeline.                                                                                                                            |
+| `c7t start [--port=3000]`                                    | Boot `dist/server/start.mjs` in production mode.                                                                                                                              |
 
 ---
 
@@ -92,12 +92,12 @@ Server-only module (importing runtime bindings outside `server(...)` in client c
 
 ## 6. Route Module Exports Reference (`src/routes/**`)
 
-| Export in Route File                                                                 | Purpose                                                                      |
-| ------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------- |
-| `export default function* Page(props)`                                               | UI page or layout component (`function`, `function*`, or `async function*`). |
-| `export const prerender = true \| (() => [...])`                                     | Prerender route to static HTML + `__c7t.json` sidecar at build time.         |
-| `export const csr = false`                                                           | Omit client revival and router `<script>` tags for a 0-KB JS HTML page.      |
-| `export async function GET(c)` (`POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS`) | Raw Hono HTTP endpoint handler at the route's URL pattern.                   |
+| Export in Route File                                                                 | Purpose                                                                                                                                        |
+| ------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `export default function* Page(props)`                                               | UI page or layout component (`function`, `function*`, or `async function*`).                                                                   |
+| `export const prerender = true \| false \| (() => [...])`                            | Prerender route (or layout subtree) to static HTML + `__c7t.json` sidecar, or pass `false` to opt a route out of global `prerender: true`.     |
+| `export const csr = "auto" \| "islands" \| true \| false`                            | Client JS mode (cascades from `c7t()` config -> `layout.tsx` -> page; defaults to `"auto"`, emitting 0 `<script>` tags when 0 islands render). |
+| `export async function GET(c)` (`POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS`) | Raw Hono HTTP endpoint handler at the route's URL pattern.                                                                                     |
 
 ---
 

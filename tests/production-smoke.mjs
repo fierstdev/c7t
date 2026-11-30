@@ -33,6 +33,17 @@ try {
     stdio: "inherit",
   });
 
+  // Add a pure stateless page (with ZERO `csr` or `prerender` exports) to verify automatic 0-JS output
+  fs.writeFileSync(
+    path.join(appDir, "src/routes/terms.tsx"),
+    `import { head } from "@fierst/c7t";\n` +
+      `export default function TermsPage() {\n` +
+      `  head({ title: "Terms" });\n` +
+      `  return <main><h1>Terms of Service</h1><p>Zero JS needed.</p></main>;\n` +
+      `}\n`,
+    "utf-8",
+  );
+
   // 2. Link compiled packages (`dist/` exports) + Vite+/Hono toolchain into temp consumer `node_modules`
   const nm = path.join(appDir, "node_modules");
   fs.mkdirSync(nm, { recursive: true });
@@ -57,8 +68,12 @@ try {
   const c7tManifest = JSON.parse(fs.readFileSync(manifestPath, "utf-8"));
   assert(c7tManifest.styles.length >= 1, "Expected hashed CSS stylesheet in c7t-manifest.json");
   assert(
-    c7tManifest.manifest["@fierst/blokd/revive"]?.startsWith("/assets/"),
-    "Expected hashed revival client entry chunk",
+    c7tManifest.manifest["@fierst/c7t/client-entry"]?.startsWith("/assets/"),
+    "Expected hashed c7t client-entry chunk",
+  );
+  assert(
+    c7tManifest.manifest["@fierst/c7t/islands-entry"]?.startsWith("/assets/"),
+    "Expected hashed c7t islands-entry chunk",
   );
   assert(
     fs.existsSync(path.join(appDir, "dist/client/about/index.html")),
@@ -105,6 +120,13 @@ try {
     assert(missHtml.includes('rel="stylesheet"'));
     assert(missHtml.includes("app-shell"));
     assert(missHtml.includes("/non-existent-page"));
+
+    // 6b. Verify automatic `csr: "auto"` emits ZERO `<script>` tags on stateless `/terms` page!
+    const termsRes = await fetch(`${baseUrl}/terms`);
+    assert.equal(termsRes.status, 200);
+    const termsHtml = await termsRes.text();
+    assert(termsHtml.includes("<h1>Terms of Service</h1>"));
+    assert(!termsHtml.includes("<script"), "Expected 0 <script> tags on stateless /terms route");
 
     // 7. Verify Browser Zero-FOUC CSS, Lazy Revival, Hashed RPC Mutation, and SSG Sidecar Navigation
     const page = await browser.newPage();

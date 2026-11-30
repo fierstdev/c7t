@@ -161,8 +161,15 @@ export async function prerenderApp(options: PrerenderOptions): Promise<Prerender
   const onBrokenLink = options.onBrokenLink ?? "error";
   const origin = (options.origin ?? "http://prerender.local").replace(/\/$/, "");
 
+  const defaultPrerender = mode === "all";
   const pageEntries = options.routes.filter((r) => Boolean(r.component));
-  const compiledPages: CompiledRoute[] = buildRoutes(pageEntries);
+  const compiledPages: CompiledRoute[] = buildRoutes(pageEntries, {
+    prerender: defaultPrerender,
+  });
+  const compiledByPattern = new Map<string, CompiledRoute>();
+  for (const cp of compiledPages) {
+    compiledByPattern.set(cp.pattern, cp);
+  }
 
   interface QueueItem {
     pathname: string;
@@ -203,10 +210,14 @@ export async function prerenderApp(options: PrerenderOptions): Promise<Prerender
     // For API routes without `component`, only prerender if `GET` handler exists
     if (!entry.component && !entry.handlers?.GET) continue;
 
-    const shouldPrerender = mode === "all" || Boolean(entry.prerender);
-    if (!shouldPrerender) continue;
-
     const { pattern, isDynamic } = routeFileToUrlPattern(entry.file);
+    const compiledPage = entry.component ? compiledByPattern.get(pattern) : undefined;
+    const shouldPrerender = compiledPage
+      ? compiledPage.prerender
+      : entry.prerender !== undefined
+        ? Boolean(entry.prerender)
+        : defaultPrerender;
+    if (!shouldPrerender) continue;
 
     if (typeof entry.prerender === "function") {
       const generated = await entry.prerender();
@@ -229,9 +240,9 @@ export async function prerenderApp(options: PrerenderOptions): Promise<Prerender
   while (queue.length > 0) {
     const { pathname, referrer } = queue.shift()!;
 
-    // In `'marked'` hybrid mode, if a crawled link points to a dynamic SSR-only route (not marked `prerender`),
-    // verify it exists without writing static HTML over a dynamic route!
-    if (referrer && mode === "marked") {
+    // If a crawled link points to a route whose effective `prerender` is `false` (e.g. dynamic SSR route
+    // in hybrid mode or explicit `export const prerender = false` opt-out), skip writing static HTML!
+    if (referrer) {
       const matchedPage = matchNestedRoutes(compiledPages, pathname);
       if (matchedPage && !matchedPage.prerender) {
         continue;

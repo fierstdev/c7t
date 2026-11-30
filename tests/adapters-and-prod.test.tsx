@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import * as v from "valibot";
 import { forbidden, head, notFound, type RouteModuleEntry } from "@fierst/c7t";
 import { createServer, registerServerFn } from "@fierst/c7t/server";
+import { prerenderApp } from "@fierst/c7t/ssg";
 import { buildStaticSite } from "@fierst/c7t/static";
 import { buildVercelOutput } from "@fierst/c7t/vercel";
 import { createBunFetchHandler } from "@fierst/c7t/bun";
@@ -234,6 +235,105 @@ describe("v1.0.0-beta adapters, error sanitization, 404/error conventions, and C
       const funcMod = await import(pathToFileURL(join(vercelRes.functionDir, "index.mjs")).href);
       const fnResp = await funcMod.default.fetch(new Request("https://example.vercel.app/live"));
       expect(await fnResp.text()).toBe("dynamic:/live");
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("defaults to csr: 'auto' (0 scripts on stateless pages, automatic loader on island pages), supports csr: 'islands', and cascades prerender/csr across layouts with prerender = false opt-outs", async () => {
+    const tmp = await mkdtemp(join(tmpdir(), "c7t-csr-cascade-"));
+    try {
+      function StatelessShell(props: any) {
+        return <div class="shell">{props.children}</div>;
+      }
+      (StatelessShell as any).__blokdOwnerSrc = "/routes/layout.tsx#default";
+
+      function PureStaticCopy() {
+        return (
+          <article>
+            <h1>Pure Marketing Copy</h1>
+            <a href="/portal">Portal</a>
+          </article>
+        );
+      }
+      (PureStaticCopy as any).__blokdOwnerSrc = "/routes/(marketing)/features.tsx#default";
+
+      function* InteractiveCalc() {
+        let count = 1;
+        return () => <button onClick={() => count++}>Seats: {count}</button>;
+      }
+      (InteractiveCalc as any).__blokdSrc = "/routes/(marketing)/pricing.tsx#default";
+
+      const routes: RouteModuleEntry[] = [
+        {
+          file: "layout.tsx",
+          component: StatelessShell,
+        },
+        {
+          file: "(marketing)/layout.tsx",
+          component: (props: any) => <section class="mkt">{props.children}</section>,
+          // Subtree defaults: every page in `(marketing)/` inherits prerender + islands-only MPA!
+          prerender: true,
+          csr: "islands",
+        },
+        {
+          file: "(marketing)/features.tsx",
+          component: PureStaticCopy,
+        },
+        {
+          file: "(marketing)/pricing.tsx",
+          component: InteractiveCalc,
+        },
+        {
+          file: "portal.tsx",
+          component: InteractiveCalc,
+          // Explicit opt-out even under `mode: "all"`!
+          prerender: false,
+        },
+      ];
+
+      const manifest = {
+        "@fierst/blokd": "/assets/blokd.js",
+        "@fierst/blokd/revive": "/assets/revive.js",
+        "@fierst/c7t/client-entry": "/assets/client-entry.js",
+        "@fierst/c7t/islands-entry": "/assets/islands-entry.js",
+        "@fierst/c7t/router": "/assets/router.js",
+      };
+
+      const app = createServer({ routes, manifest });
+
+      // 1. `/features` has 0 islands -> emits ZERO <script> tags automatically (without `csr = false`!)
+      const featuresRes = await app.request("http://localhost/features");
+      const featuresHtml = await featuresRes.text();
+      expect(featuresHtml).toContain("Pure Marketing Copy");
+      expect(featuresHtml).not.toContain("<script");
+
+      // 2. `/pricing` inherits `csr: "islands"` from `(marketing)/layout.tsx` AND has an island ->
+      //    loads lightweight `/assets/islands-entry.js` (NOT `/assets/client-entry.js`)!
+      const pricingRes = await app.request("http://localhost/pricing");
+      const pricingHtml = await pricingRes.text();
+      expect(pricingHtml).toContain("/assets/islands-entry.js");
+      expect(pricingHtml).not.toContain("/assets/client-entry.js");
+
+      // 3. `/portal` outside `(marketing)` uses default `csr: "auto"` + has an island ->
+      //    loads full `/assets/client-entry.js`!
+      const portalRes = await app.request("http://localhost/portal");
+      const portalHtml = await portalRes.text();
+      expect(portalHtml).toContain("/assets/client-entry.js");
+
+      // 4. `prerenderApp({ mode: "marked" })` prerenders `/features` and `/pricing` via layout inheritance,
+      //    and `prerenderApp({ mode: "all" })` respects `portal.tsx`'s `prerender: false` opt-out!
+      const markedOut = join(tmp, "marked");
+      const markedResult = await prerenderApp({ app, routes, outDir: markedOut, mode: "marked" });
+      expect(markedResult.pages).toContain("/features");
+      expect(markedResult.pages).toContain("/pricing");
+      expect(markedResult.pages).not.toContain("/portal");
+
+      const allOut = join(tmp, "all");
+      const allResult = await prerenderApp({ app, routes, outDir: allOut, mode: "all" });
+      expect(allResult.pages).toContain("/features");
+      expect(allResult.pages).toContain("/pricing");
+      expect(allResult.pages).not.toContain("/portal");
     } finally {
       await rm(tmp, { recursive: true, force: true });
     }

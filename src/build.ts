@@ -172,13 +172,14 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuildAppR
     }
 
     if (prerenderOption !== false && app && routeEntries.length > 0) {
+      const prerenderAll = prerenderOption === true || prerenderOption === "all";
       const hasMarkedRoutes = routeEntries.some((r: any) => Boolean(r.prerender));
-      if (prerenderOption === "all" || hasMarkedRoutes) {
+      if (prerenderAll || hasMarkedRoutes) {
         prerendered = await prerenderApp({
           app,
           routes: routeEntries,
           outDir: absClientDir,
-          mode: prerenderOption === "all" ? "all" : "marked",
+          mode: prerenderAll ? "all" : "marked",
         });
       }
     }

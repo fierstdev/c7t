@@ -60,8 +60,9 @@ async function runCli() {
 
     let prerender;
     if (prerenderFlag === "false" || prerenderFlag === "0") prerender = false;
-    else if (prerenderFlag === "all") prerender = "all";
-    else if (prerenderFlag === "true" || prerenderFlag === "marked") prerender = "marked";
+    else if (prerenderFlag === "true" || prerenderFlag === "1" || prerenderFlag === "all")
+      prerender = "all";
+    else if (prerenderFlag === "marked") prerender = "marked";
 
     const result = await viteMod.buildApp({
       root: rootFlag ? resolve(process.cwd(), rootFlag) : process.cwd(),

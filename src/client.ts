@@ -16,6 +16,8 @@ import { installReceiptResolver, type EncodedReceiptStore } from "./receipts.ts"
 import { installClientRouter, navigate, type CompiledRoute } from "./router.ts";
 import { _notifySearchParamsChanged } from "./search-params.ts";
 
+export { installReceiptResolver, type EncodedReceiptStore };
+
 export interface C7tClientConfig {
   /** Base endpoint prefix for RPC calls (default: '/_c7t/rpc') */
   rpcBase?: string;

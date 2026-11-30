@@ -7,6 +7,7 @@ import type { CookieOptions } from "hono/utils/cookie";
 import {
   renderToStream,
   renderToStringAsync,
+  resolveIslandSrc,
   type DocumentOptions,
   type RevivalManifest,
 } from "@fierst/blokd/ssr";
@@ -40,8 +41,10 @@ import {
   buildRoutes,
   extractSpecialRoutes,
   matchNestedRoutes,
+  type BuildRoutesOptions,
   type CompiledApiRoute,
   type CompiledRoute,
+  type CsrMode,
   type RouteModuleEntry,
   type SpecialRoutes,
 } from "./router.ts";
@@ -600,6 +603,10 @@ export interface CreateServerOptions {
   errorComponent?: ComponentFn<{ error: unknown; reset: () => void }>;
   /** Stylesheet URLs injected as `<link rel="stylesheet">` in `<head>` for zero-FOUC SSR/SSG */
   styles?: readonly string[];
+  /** Default `prerender` flag inherited by routes that don't specify `prerender` (default: `false`) */
+  prerender?: boolean;
+  /** Default `csr` mode inherited by routes that don't specify `csr` (default: `'auto'`) */
+  csr?: CsrMode;
   /** Base RPC endpoint prefix (default: '/_c7t/rpc') */
   rpcBase?: string;
   /** Render mode: `'stream'` (default, fast TTFB) or `'string'` (buffered) */
@@ -646,8 +653,10 @@ let defaultRegisteredRoutes: readonly CompiledRoute[] | null = null;
 let defaultRegisteredApiApp: Hono<any> | null = null;
 let defaultSpecialRoutes: SpecialRoutes | null = null;
 let defaultClientRevivalUrl: string | null = null;
+let defaultIslandsRevivalUrl: string | null = null;
 let defaultProdManifest: RevivalManifest | null = null;
 let defaultProdStyles: readonly string[] = [];
+let defaultRouteDefaults: BuildRoutesOptions = {};
 
 /** @internal Auto-populated by `@fierst/c7t/vite` from `virtual:c7t/routes` when `routes` is omitted in `createServer()`. */
 export function _setDefaultRoutes(
@@ -655,7 +664,12 @@ export function _setDefaultRoutes(
   clientRevivalUrl?: string | null,
   prodManifest?: RevivalManifest | null,
   prodStyles?: readonly string[] | null,
+  routeDefaults?: BuildRoutesOptions | null,
+  islandsRevivalUrl?: string | null,
 ): void {
+  if (routeDefaults !== undefined) {
+    defaultRouteDefaults = routeDefaults ?? {};
+  }
   if (!routes) {
     defaultRegisteredRoutes = null;
     defaultRegisteredApiApp = null;
@@ -665,12 +679,15 @@ export function _setDefaultRoutes(
     defaultRegisteredApiApp = null;
     defaultSpecialRoutes = null;
   } else {
-    defaultRegisteredRoutes = buildRoutes(routes);
+    defaultRegisteredRoutes = buildRoutes(routes, defaultRouteDefaults);
     defaultRegisteredApiApp = buildHonoApiSubApp(buildApiRoutes(routes));
     defaultSpecialRoutes = extractSpecialRoutes(routes);
   }
   if (clientRevivalUrl !== undefined) {
     defaultClientRevivalUrl = clientRevivalUrl;
+  }
+  if (islandsRevivalUrl !== undefined) {
+    defaultIslandsRevivalUrl = islandsRevivalUrl;
   }
   if (prodManifest !== undefined) {
     defaultProdManifest = prodManifest;
@@ -705,10 +722,15 @@ export function createServer(options: CreateServerOptions = {}): Hono<any> {
   const rpcBase = (options.rpcBase ?? "/_c7t/rpc").replace(/\/$/, "");
   const ssrMode = options.ssrMode ?? "stream";
 
+  const mergedDefaults: BuildRoutesOptions = {
+    prerender: options.prerender ?? defaultRouteDefaults.prerender,
+    csr: options.csr ?? defaultRouteDefaults.csr,
+  };
+
   const explicitRoutes: readonly CompiledRoute[] | null = options.routes
     ? isCompiledRouteArray(options.routes)
       ? options.routes
-      : buildRoutes(options.routes)
+      : buildRoutes(options.routes, mergedDefaults)
     : null;
 
   const explicitApiApp: Hono<any> | null =
@@ -845,28 +867,47 @@ export function createServer(options: CreateServerOptions = {}): Hono<any> {
     }
 
     const receipts = createReceiptCollector();
-    const devManifest: RevivalManifest = defaultClientRevivalUrl
-      ? { ...DEFAULT_DEV_MANIFEST, "@fierst/blokd/revive": defaultClientRevivalUrl }
-      : DEFAULT_DEV_MANIFEST;
+    const devManifest: RevivalManifest = {
+      ...DEFAULT_DEV_MANIFEST,
+      ...(defaultClientRevivalUrl ? { "@fierst/c7t/client-entry": defaultClientRevivalUrl } : {}),
+      ...(defaultIslandsRevivalUrl
+        ? { "@fierst/c7t/islands-entry": defaultIslandsRevivalUrl }
+        : {}),
+    };
+
+    const activeManifest =
+      options.manifest ?? options.document?.manifest ?? defaultProdManifest ?? devManifest;
 
     const extraClientScript =
       match.csr !== false && options.document?.clientEntryUrl
         ? `<script type="module" src="${options.document.clientEntryUrl}"></script>`
         : "";
 
-    const resolvedRevive = match.csr === false ? false : (options.document?.revive ?? true);
+    const resolvedRevive: boolean | "auto" =
+      match.csr === false
+        ? false
+        : options.document?.revive !== undefined
+          ? options.document.revive
+          : match.csr === true || Boolean(options.document?.clientEntryUrl)
+            ? true
+            : "auto";
+
+    const preferredLoaderKey =
+      match.csr === "islands" ? "@fierst/c7t/islands-entry" : "@fierst/c7t/client-entry";
+    const resolvedRevivalUrl =
+      options.document?.revivalUrl ??
+      (preferredLoaderKey in activeManifest
+        ? resolveIslandSrc(preferredLoaderKey, activeManifest, options.document?.base)
+        : resolveIslandSrc("@fierst/blokd/revive", activeManifest, options.document?.base));
 
     const docOpts: DocumentOptions = {
       ...options.document,
       revive: resolvedRevive,
+      revivalUrl: resolvedRevivalUrl,
       head: baseHead + extraClientScript,
-      manifest:
-        options.manifest ?? options.document?.manifest ?? defaultProdManifest ?? devManifest,
+      manifest: activeManifest,
       receipts,
     };
-    if (match.csr !== false && options.document?.clientEntryUrl) {
-      docOpts.revive = true;
-    }
 
     const syncCollectedHead = () => {
       const store = requestAls.getStore();
@@ -896,13 +937,25 @@ export function createServer(options: CreateServerOptions = {}): Hono<any> {
         );
         syncCollectedHead();
         const receiptScript = receipts.emitInitialScript?.(docOpts.nonce) ?? "";
+        const shouldEmitLoader =
+          docOpts.revive === true ||
+          (docOpts.revive === "auto" && bodyHtml.includes("<blokd-island"));
+        let loaderScript = "";
+        if (shouldEmitLoader) {
+          const runtimeTarget =
+            docOpts.runtimeUrl ?? resolveIslandSrc("@fierst/blokd", activeManifest, docOpts.base);
+          const nonceAttr = docOpts.nonce ? ` nonce="${escapeTitleHtml(docOpts.nonce)}"` : "";
+          const safeLoader = JSON.stringify(resolvedRevivalUrl).replace(/</g, "\\u003c");
+          const safeRuntime = JSON.stringify(runtimeTarget).replace(/</g, "\\u003c");
+          loaderScript = `<script type="module"${nonceAttr}>import{installRevival}from${safeLoader};installRevival(${safeRuntime});</script>`;
+        }
         const title = escapeTitleHtml(docOpts.title ?? "c7t");
         const lang = docOpts.lang ?? "en";
         const fullHtml =
           `<!doctype html><html lang="${lang}"><head><meta charset="utf-8" />` +
           `<meta name="viewport" content="width=device-width, initial-scale=1" />` +
           `<title>${title}</title>${docOpts.head ?? ""}</head>` +
-          `<body><div id="app">${bodyHtml}</div>${receiptScript}</body></html>`;
+          `<body><div id="app">${bodyHtml}</div>${receiptScript}${loaderScript}</body></html>`;
         return c.html(fullHtml, 200);
       } catch (err) {
         if (err instanceof RedirectSignal) {

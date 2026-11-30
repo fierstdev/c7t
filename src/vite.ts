@@ -5,6 +5,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join, relative } from "node:path";
 import { parseSync, visitorKeys, type Node, type Program } from "oxc-parser";
 import blokd, { type BlokdPluginOptions } from "@fierst/blokd/vite";
+import type { CsrMode } from "./router.ts";
 
 export interface CompileC7tOptions {
   /** Module path relative to project root (e.g. '/src/routes/projects/[id].tsx') */
@@ -571,8 +572,20 @@ export interface C7tPluginOptions {
   hashIds?: boolean;
   /** Target deployment adapter for `c7t build` (default: `'node'`) */
   adapter?: C7tAdapterOption;
-  /** Static prerender mode for `c7t build` (`true` / `'marked'` by default, `'all'` for full SSG, or `false` to skip) */
+  /**
+   * Static prerender policy:
+   * - `'marked'` (default on server adapters): prerenders routes/layouts exporting `prerender = true | fn`.
+   * - `true` or `'all'` (default on `staticAdapter()`): prerenders all static routes unless opted out via `export const prerender = false`.
+   * - `false`: disables build-time prerendering.
+   */
   prerender?: boolean | "marked" | "all";
+  /**
+   * Default client-side JavaScript mode inherited by routes (`'auto'` by default):
+   * - `'auto'`: 0 `<script>` tags when 0 islands render; lazy revival + SPA router when 1+ islands render.
+   * - `'islands'`: 0 `<script>` tags when 0 islands render; islands-only loader (no SPA router) when 1+ islands render.
+   * - `true` | `false`: force SPA router + revival on or force strict 0-JS HTML.
+   */
+  csr?: CsrMode;
   /** Forwarded options to `@fierst/blokd/vite` */
   blokd?: BlokdPluginOptions;
 }
@@ -735,11 +748,14 @@ export function c7t(options: C7tPluginOptions = {}): any[] {
   const resolvedVirtualRoutesId = "\0" + virtualRoutesId;
   const virtualClientEntryId = "virtual:c7t/client-entry";
   const resolvedVirtualClientEntryId = "\0" + virtualClientEntryId;
+  const virtualIslandsEntryId = "virtual:c7t/islands-entry";
+  const resolvedVirtualIslandsEntryId = "\0" + virtualIslandsEntryId;
   const virtualDefaultServerId = "virtual:c7t/default-server";
   const resolvedVirtualDefaultServerId = "\0" + virtualDefaultServerId;
   const virtualSsrEntryId = "virtual:c7t/ssr-entry";
   const resolvedVirtualSsrEntryId = "\0" + virtualSsrEntryId;
   const devClientRevivalUrl = `/@id/__x00__${virtualClientEntryId}`;
+  const devIslandsRevivalUrl = `/@id/__x00__${virtualIslandsEntryId}`;
 
   let rootDir = "";
   let base = "/";
@@ -805,6 +821,18 @@ export function c7t(options: C7tPluginOptions = {}): any[] {
     return typeof options.adapter === "string" ? options.adapter : options.adapter.name;
   }
 
+  function resolveRouteDefaults(): { prerender?: boolean; csr?: CsrMode } {
+    const adapterName = resolveConfiguredAdapterName();
+    const prerenderDefault =
+      options.prerender === true || options.prerender === "all" || adapterName === "static"
+        ? true
+        : undefined;
+    const out: { prerender?: boolean; csr?: CsrMode } = {};
+    if (prerenderDefault !== undefined) out.prerender = prerenderDefault;
+    if (options.csr !== undefined) out.csr = options.csr;
+    return out;
+  }
+
   const c7tCompilerPlugin = {
     name: "c7t:compiler",
     enforce: "pre" as const,
@@ -838,6 +866,7 @@ export function c7t(options: C7tPluginOptions = {}): any[] {
     resolveId(id: string) {
       if (id === virtualRoutesId) return resolvedVirtualRoutesId;
       if (id === virtualClientEntryId) return resolvedVirtualClientEntryId;
+      if (id === virtualIslandsEntryId) return resolvedVirtualIslandsEntryId;
       if (id === virtualDefaultServerId) return resolvedVirtualDefaultServerId;
       if (id === virtualSsrEntryId) return resolvedVirtualSsrEntryId;
     },
@@ -851,15 +880,31 @@ export function c7t(options: C7tPluginOptions = {}): any[] {
           `}\n`
         );
       }
+      if (id === resolvedVirtualIslandsEntryId) {
+        return (
+          `import { installReceiptResolver } from '@fierst/c7t/client';\n` +
+          `import { installRevival as installBlokdRevival } from '@fierst/blokd/revive';\n` +
+          `export function installRevival(runtimeUrl) {\n` +
+          `  const disposeReceipts = installReceiptResolver();\n` +
+          `  const disposeRevival = installBlokdRevival(runtimeUrl);\n` +
+          `  return () => {\n` +
+          `    disposeRevival();\n` +
+          `    disposeReceipts();\n` +
+          `  };\n` +
+          `}\n`
+        );
+      }
       if (id === resolvedVirtualDefaultServerId) {
         const { manifest: prodManifest, styles: prodStyles } = isBuild
           ? resolveProdBuildAssets()
           : { manifest: null, styles: [] };
         const revivalUrl = isBuild ? null : devClientRevivalUrl;
+        const islandsUrl = isBuild ? null : devIslandsRevivalUrl;
+        const routeDefaults = resolveRouteDefaults();
         return (
           `import { routeEntries } from ${JSON.stringify(virtualRoutesId)};\n` +
           `import { _setDefaultRoutes, createServer } from '@fierst/c7t/server';\n` +
-          `_setDefaultRoutes(routeEntries, ${JSON.stringify(revivalUrl)}, ${JSON.stringify(prodManifest)}, ${JSON.stringify(prodStyles)});\n` +
+          `_setDefaultRoutes(routeEntries, ${JSON.stringify(revivalUrl)}, ${JSON.stringify(prodManifest)}, ${JSON.stringify(prodStyles)}, ${JSON.stringify(routeDefaults)}, ${JSON.stringify(islandsUrl)});\n` +
           `export { routeEntries };\n` +
           `export default createServer({ routes: routeEntries });\n`
         );
@@ -921,11 +966,12 @@ export function c7t(options: C7tPluginOptions = {}): any[] {
         entries.push(`  { ${propParts.join(", ")} }`);
       }
 
+      const routeDefaults = resolveRouteDefaults();
       return (
         `import { buildRoutes, extractSpecialRoutes } from '@fierst/c7t/router';\n` +
         imports.join("\n") +
         `\nexport const routeEntries = [\n${entries.join(",\n")}\n];\n` +
-        `export const routes = buildRoutes(routeEntries);\n` +
+        `export const routes = buildRoutes(routeEntries, ${JSON.stringify(routeDefaults)});\n` +
         `export const specialRoutes = extractSpecialRoutes(routeEntries);\n` +
         `export default routes;\n`
       );
@@ -949,13 +995,15 @@ export function c7t(options: C7tPluginOptions = {}): any[] {
         existsSync(join(rootDir || process.cwd(), routesDirRel))
       ) {
         const revivalTarget = isBuild ? null : devClientRevivalUrl;
+        const islandsTarget = isBuild ? null : devIslandsRevivalUrl;
+        const routeDefaults = resolveRouteDefaults();
         const { manifest: prodManifest, styles: prodStyles } = isBuild
           ? resolveProdBuildAssets()
           : { manifest: null, styles: [] };
         workingCode =
           `import { routeEntries as __c7tAutoRoutes } from ${JSON.stringify(virtualRoutesId)};\n` +
           `import { _setDefaultRoutes as __c7tSetDefaultRoutes } from '@fierst/c7t/server';\n` +
-          `__c7tSetDefaultRoutes(__c7tAutoRoutes, ${JSON.stringify(revivalTarget)}, ${JSON.stringify(prodManifest)}, ${JSON.stringify(prodStyles)});\n` +
+          `__c7tSetDefaultRoutes(__c7tAutoRoutes, ${JSON.stringify(revivalTarget)}, ${JSON.stringify(prodManifest)}, ${JSON.stringify(prodStyles)}, ${JSON.stringify(routeDefaults)}, ${JSON.stringify(islandsTarget)});\n` +
           workingCode;
         autoWiredRoutes = true;
       }
@@ -1055,10 +1103,18 @@ export function c7t(options: C7tPluginOptions = {}): any[] {
       clientChunkRefs.clear();
       if (!isBuild || isSsrBuild || typeof this?.emitFile !== "function") return;
       clientChunkRefs.set(
-        "@fierst/blokd/revive",
+        "@fierst/c7t/client-entry",
         this.emitFile({
           type: "chunk",
           id: virtualClientEntryId,
+          preserveSignature: "allow-extension",
+        }),
+      );
+      clientChunkRefs.set(
+        "@fierst/c7t/islands-entry",
+        this.emitFile({
+          type: "chunk",
+          id: virtualIslandsEntryId,
           preserveSignature: "allow-extension",
         }),
       );

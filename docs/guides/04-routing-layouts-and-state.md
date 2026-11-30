@@ -58,6 +58,7 @@ Layouts render `{props.children}` inside a `<c7t-outlet>` boundary. When navigat
 
 - **Shared ancestor layouts (`layout.tsx`, `projects/layout.tsx`) stay mounted**, preserving local `let` variables (e.g. sidebar filter text, scroll position, audio player state) and `provide()` context!
 - **Outgoing child page generators dispose cleanly** (`ctx.signal` aborts in-flight requests and `finally` blocks run) before the incoming page mounts.
+- **Cascading `prerender` & `csr` Subtree Defaults:** Any `layout.tsx` (including pathless `(marketing)/layout.tsx` groups!) can export `prerender = true | false` and `csr = "auto" | "islands" | true | false` to set defaults for every route in its folder without repeating exports per page.
 
 ```tsx
 // src/routes/(app)/layout.tsx
