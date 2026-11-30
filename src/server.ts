@@ -11,6 +11,7 @@ import {
   type RevivalManifest,
 } from "@fierst/blokd/ssr";
 import { _comp, type ComponentFn, type View } from "@fierst/blokd";
+import { _setDbContextReader, defineDb, type DbInstance, type DefineDbOptions } from "./db.ts";
 import { _setRequestEnvReader } from "./env.ts";
 import {
   _setServerHeadHook,
@@ -93,6 +94,17 @@ _setRequestEnvReader(() => {
   const store = requestAls.getStore();
   return (store?.c.env as Record<string, unknown> | undefined) ?? undefined;
 });
+
+_setDbContextReader(() => {
+  const store = requestAls.getStore();
+  if (!store) return null;
+  return {
+    requestKey: store,
+    requestEnv: (store.c.env as Record<string, unknown> | undefined) ?? undefined,
+  };
+});
+
+export { defineDb, type DbInstance, type DefineDbOptions };
 
 function requireStore(caller: string): AlsStore {
   const store = requestAls.getStore();

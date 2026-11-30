@@ -18,6 +18,7 @@ It pairs Blokd's zero-VDOM generator components (`function*`), slot-compiled tem
 4. [Routing, Nested Layouts, URL State, and Webhooks](./guides/04-routing-layouts-and-state.md) — `layout.tsx`, `(group)/layout.tsx`, `[param]` & `[...catchall]`, `RouteProps<Path>`, `404.tsx` & `error.tsx`, `head()`, `searchParam()`, hover preloading, and HTTP API routes.
 5. [Authentication, Sessions, Environment Variables, and Security](./guides/05-auth-sessions-and-security.md) — `req` & `cookies` (`AsyncLocalStorage`), Hono middleware, `createSession()` (HMAC-SHA256 + key rotation), `defineEnv()`, CSRF guards, and production error masking.
 6. [Static Site Generation (SSG) and Deployment Adapters](./guides/06-ssg-and-deployment.md) — Hybrid prerendering, pure SSG (`mode: 'all'`), `__c7t.json` sidecars, `csr = false`, and deploying to Node, Cloudflare Workers, Vercel, Bun, and Static hosts.
+7. [Databases, `defineDb()`, and Drizzle ORM](./guides/07-databases-and-drizzle.md) — Scaffolding with `--db=sqlite|postgres|d1`, bridging Node pools and Cloudflare D1 bindings via `defineDb()`, and single-source-of-truth validation with `drizzle-valibot`.
 
 ## Reference
 

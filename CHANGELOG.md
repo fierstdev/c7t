@@ -28,6 +28,7 @@ Initial public beta release of **`c7t` ("Construct" — `@fierst/c7t`)** — Fie
 - **Hono Server Runtime, Sessions, Env, & Security (`@fierst/c7t/server`):**
   - `AsyncLocalStorage`-backed `req` and `cookies` proxies, augmentable `RequestContext`, and `createServer()` factory with zero-FOUC `<link rel="stylesheet">` injection in both `vp dev` and production.
   - Zero-dependency Web-Crypto (`HMAC-SHA256`) `createSession()` with `httpOnly` cookies and `[currentSecret, oldSecret]` key rotation.
+  - ORM-agnostic lazy `defineDb()` proxy bridging Node/Bun connection pools and Cloudflare Workers per-request `req.env.DB` / Hyperdrive bindings, paired with opt-in `c7t create --db=sqlite|postgres|d1` Drizzle + `drizzle-valibot` starter presets.
   - `defineEnv({ server, public })` Standard Schema environment validator across Cloudflare `req.env`, `process.env`, and `import.meta.env`.
   - Built-in `Origin` / `Sec-Fetch-Site` CSRF guard, SHA-256 production RPC ID hashing, and `NODE_ENV="production"` `500` error masking.
 - **Complete SSG Engine, 3-Stage `c7t build` CLI, & 5 Official Adapters:**

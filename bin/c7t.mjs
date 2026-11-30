@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// c7t ("Construct") — Unified CLI (`c7t build`, `c7t start`, `c7t create <dir>`, or `c7t <dir>`)
+// c7t ("Construct") — Unified CLI (`c7t build`, `c7t start`, `c7t create <dir> [--db=...]`, or `c7t <dir>`)
 
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
@@ -15,6 +15,19 @@ function parseFlag(args, prefix) {
   return undefined;
 }
 
+function collectPositional(args, valuedFlags) {
+  const out = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (valuedFlags.has(a) && args[i + 1]) {
+      i++;
+      continue;
+    }
+    if (!a.startsWith("-")) out.push(a);
+  }
+  return out;
+}
+
 async function runCli() {
   const rawArgs = process.argv.slice(2);
   const cmd = rawArgs[0];
@@ -25,10 +38,10 @@ async function runCli() {
         "c7t (Construct) CLI",
         "",
         "Usage:",
-        "  c7t <project-dir>                Scaffold a new c7t project",
-        "  c7t create <project-dir>         Scaffold a new c7t project",
-        "  c7t build [--adapter=<target>]   Build client + SSR + SSG + adapter output",
-        "  c7t start [--port=3000]          Start built Node production server",
+        "  c7t <project-dir> [--db=sqlite|postgres|d1]   Scaffold a new c7t project",
+        "  c7t create <dir> [--db=sqlite|postgres|d1]    Scaffold a new c7t project",
+        "  c7t build [--adapter=<target>]                Build client + SSR + SSG + adapter output",
+        "  c7t start [--port=3000]                       Start built Node production server",
       ].join("\n"),
     );
     return;
@@ -76,12 +89,15 @@ async function runCli() {
   }
 
   const targetArgs = cmd === "create" ? rawArgs.slice(1) : rawArgs;
-  const positional = targetArgs.filter((a) => !a.startsWith("-"));
+  const dbFlag = parseFlag(targetArgs, "--db");
+  const positional = collectPositional(targetArgs, new Set(["--db"]));
   const dir = positional[0] ?? "my-c7t-app";
   const force = rawArgs.includes("--force") || rawArgs.includes("-f");
-  scaffoldProject(dir, { force });
-  console.log(`\nConstructed c7t project in ./${dir}`);
-  console.log(`\nNext steps:\n  cd ${dir}\n  npm install\n  npm run dev\n`);
+
+  scaffoldProject(dir, { force, db: dbFlag });
+  console.log(`\nConstructed c7t project in ./${dir}${dbFlag ? ` (Drizzle ${dbFlag})` : ""}`);
+  const dbStep = dbFlag === "sqlite" || dbFlag === "postgres" ? "\n  npm run db:push" : "";
+  console.log(`\nNext steps:\n  cd ${dir}\n  npm install${dbStep}\n  npm run dev\n`);
 }
 
 runCli().catch((err) => {

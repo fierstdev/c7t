@@ -12,7 +12,7 @@ Write plain `let` state, `return () => (<JSX />)`, `yield*` server queries, `awa
 - **Bidirectional NDJSON Server Streams:** Export `server(async function* ...)` and consume with `for await (const chunk of stream())`. Breaking out of the loop or unmounting aborts the HTTP stream and runs your backend `finally` cleanup immediately.
 - **Persistent Nested & Pathless Group Layouts:** File-system routing (`src/routes/**`) with `<c7t-outlet>` boundaries that preserve parent layout `let` state across View Transition navigations, plus `404.tsx`, `error.tsx`, `head()`, bindable `searchParam()`, and raw HTTP webhook routes (`GET`, `POST`, etc.).
 - **Hybrid & Full Static Site Generation (SSG):** Per-route `export const prerender`, `<a href>` link crawling, `__c7t.json` static receipt sidecars for serverless SPA navigation, and `export const csr = false` 0-KB JS pages.
-- **Built-In Auth, Multipart Uploads, & Validated Env:** Zero-dep Web-Crypto (`HMAC-SHA256`) `createSession()` with key rotation, automatic `File`/`Blob` multipart RPC uploads, and `defineEnv()` across Cloudflare Workers, Node, and Vite.
+- **Built-In Auth, Databases, Multipart Uploads, & Validated Env:** Zero-dep Web-Crypto (`HMAC-SHA256`) `createSession()` with key rotation, ORM-agnostic `defineDb()` + `--db=sqlite|postgres|d1` Drizzle scaffolding, automatic `File`/`Blob` multipart RPC uploads, and `defineEnv()` across Cloudflare Workers, Node, and Vite.
 - **5 Official Production Adapters:** Deploy to **Node.js** (`@fierst/c7t/node`), **Cloudflare Workers** (`@fierst/c7t/cloudflare`), **Vercel Build Output v3** (`@fierst/c7t/vercel`), **Bun** (`@fierst/c7t/bun`), or **Static CDNs** (`@fierst/c7t/static`).
 
 ---
@@ -20,7 +20,7 @@ Write plain `let` state, `return () => (<JSX />)`, `yield*` server queries, `awa
 ## Quick Start
 
 ```bash
-# Scaffold a new Construct project
+# Scaffold a new Construct project (add --db=sqlite, --db=postgres, or --db=d1 for Drizzle ORM!)
 npx @fierst/c7t my-app
 cd my-app
 npm install
@@ -45,6 +45,7 @@ Browse the [documentation index](./docs/README.md), jump straight into a guide, 
 4. [04. Routing, Nested Layouts, URL State, and Webhooks](./docs/guides/04-routing-layouts-and-state.md)
 5. [05. Authentication, Sessions, Environment Variables, and Security](./docs/guides/05-auth-sessions-and-security.md)
 6. [06. Static Site Generation (SSG) and Deployment Adapters](./docs/guides/06-ssg-and-deployment.md)
+7. [07. Databases, `defineDb()`, and Drizzle ORM](./docs/guides/07-databases-and-drizzle.md)
 
 - [Complete API Reference & Troubleshooting](./docs/reference.md)
 - [Changelog (`v1.0.0-beta.1`)](./CHANGELOG.md)
