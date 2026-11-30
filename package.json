@@ -96,7 +96,6 @@
     "tag": "beta"
   },
   "scripts": {
-    "prepack": "vp pack",
     "pack": "vp pack",
     "test": "vp test",
     "test:node": "vp test --project=node",

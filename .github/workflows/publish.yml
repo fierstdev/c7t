@@ -1,0 +1,111 @@
+name: Publish to npm
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      stage_only:
+        description: "Stage release for manual 2FA approval (`npm stage publish`) instead of immediate publish"
+        type: boolean
+        default: false
+      dry_run:
+        description: "Run full verification & npm publish --dry-run without publishing"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify Release Gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: voidzero-dev/setup-vp@v1.22.0
+        with:
+          node-version-file: ".node-version"
+          cache: false
+          run-install: true
+
+      - name: Require a version tag for publishing
+        if: github.event_name == 'workflow_dispatch' && !inputs.dry_run && !startsWith(github.ref, 'refs/tags/v')
+        run: |
+          echo "::error::Select a version tag to publish, or choose dry_run."
+          exit 1
+
+      - name: Verify Git Tag Matches package.json Version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          PKG_VER="$(node -p "require('./package.json').version")"
+          echo "Tag version:     $TAG_VER"
+          echo "package.json:    $PKG_VER"
+          if [ "$TAG_VER" != "$PKG_VER" ]; then
+            echo "::error::Tag version ($TAG_VER) does not match package.json ($PKG_VER)"
+            exit 1
+          fi
+
+      - name: Format, Lint & TypeScript Check
+        run: vp check
+
+      - name: Node Unit Tests
+        run: vp test --project=node
+
+      - name: Install Playwright Chromium
+        run: npm exec -- playwright install --with-deps chromium
+
+      - name: Real-Chromium Browser Tests
+        run: vp test --project=browser
+
+      - name: Pack & Production Smoke Test
+        run: |
+          vp pack
+          npm pack --dry-run
+          npm run test:smoke
+
+  publish:
+    name: Publish Package (OIDC Trusted Publishing)
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: npm-publish
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: voidzero-dev/setup-vp@v1.22.0
+        with:
+          node-version-file: ".node-version"
+          cache: false
+          run-install: true
+
+      - name: Build Clean Production Library Output
+        run: vp pack
+
+      - name: Determine npm Dist-Tag
+        id: dist_tag
+        run: |
+          PKG_VER="$(node -p "require('./package.json').version")"
+          if [[ "$PKG_VER" == *-beta* ]]; then
+            echo "tag=beta" >> "$GITHUB_OUTPUT"
+          elif [[ "$PKG_VER" == *-* ]]; then
+            echo "tag=next" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=latest" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish via OIDC + Automatic SLSA Provenance
+        run: |
+          TAG="${{ steps.dist_tag.outputs.tag }}"
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            npm publish --dry-run --provenance --access public --tag "$TAG"
+          elif [ "${{ inputs.stage_only }}" = "true" ]; then
+            npm stage publish --provenance --access public --tag "$TAG"
+          else
+            npm publish --provenance --access public --tag "$TAG"
+          fi

@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check-and-unit:
+    name: Check, Node Tests & Pack
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: voidzero-dev/setup-vp@v1.22.0
+        with:
+          node-version-file: ".node-version"
+          cache: true
+          run-install: true
+
+      - name: Format, Lint & TypeScript Check
+        run: vp check
+
+      - name: Node Unit, SSG, Compiler & Adapter Tests
+        run: vp test --project=node
+
+      - name: Pack Library (ESM + .d.mts)
+        run: vp pack
+
+      - name: Verify Handbook & Packaged Documentation
+        run: |
+          node scripts/build-handbook.mjs
+          git diff --exit-code -- llms.txt
+          npm pack --dry-run
+
+  browser-and-smoke:
+    name: Real-Chromium Browser & Production Smoke Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: voidzero-dev/setup-vp@v1.22.0
+        with:
+          node-version-file: ".node-version"
+          cache: true
+          run-install: true
+
+      - name: Install Playwright Chromium
+        run: npm exec -- playwright install --with-deps chromium
+
+      - name: Run Browser Mode Suite
+        run: vp test --project=browser
+
+      - name: End-to-End Production Build & Server Smoke Test
+        run: |
+          vp pack
+          npm run test:smoke

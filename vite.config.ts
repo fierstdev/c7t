@@ -5,7 +5,6 @@ import { playwright } from "vite-plus/test/browser-playwright";
 import c7t from "./src/vite.ts";
 
 const rootDir = fileURLToPath(new URL(".", import.meta.url));
-const blokdDir = resolve(rootDir, "../blokd");
 
 export default defineConfig({
   plugins: [
@@ -102,13 +101,6 @@ export default defineConfig({
       "@fierst/c7t/static": resolve(rootDir, "src/adapters/static.ts"),
       "@fierst/c7t/vite": resolve(rootDir, "src/vite.ts"),
       "@fierst/c7t": resolve(rootDir, "src/index.ts"),
-      "@fierst/blokd/jsx-runtime": resolve(blokdDir, "src/jsx-runtime.ts"),
-      "@fierst/blokd/jsx-dev-runtime": resolve(blokdDir, "src/jsx-runtime.ts"),
-      "@fierst/blokd/router": resolve(blokdDir, "src/router.ts"),
-      "@fierst/blokd/ssr": resolve(blokdDir, "src/ssr.ts"),
-      "@fierst/blokd/revive": resolve(blokdDir, "src/revive.ts"),
-      "@fierst/blokd/vite": resolve(blokdDir, "src/vite.ts"),
-      "@fierst/blokd": resolve(blokdDir, "src/index.ts"),
     },
   },
 

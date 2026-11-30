@@ -16,7 +16,10 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { chromium } from "playwright";
 
 const metaRoot = fileURLToPath(new URL("../", import.meta.url));
-const blokdRoot = path.resolve(metaRoot, "../blokd");
+const installedBlokd = path.join(metaRoot, "node_modules", "@fierst", "blokd");
+const blokdRoot = fs.existsSync(installedBlokd)
+  ? installedBlokd
+  : path.resolve(metaRoot, "../blokd");
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "c7t-prod-smoke-"));
 const appDir = path.join(tempRoot, "consumer");
 const linkType = process.platform === "win32" ? "junction" : "dir";
