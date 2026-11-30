@@ -149,14 +149,22 @@ function compilePattern(segments: readonly string[]): {
   };
 }
 
+function isGroupSegment(seg: string): boolean {
+  return /^\([^/]+\)$/.test(seg);
+}
+
 /**
- * Compile a list of route module entries (`layout.tsx`, `index.tsx`, `projects/[id].tsx`, `[...all].tsx`)
+ * Compile a list of route module entries (`layout.tsx`, `(group)/layout.tsx`, `index.tsx`, `projects/[id].tsx`, `[...all].tsx`)
  * into a specificity-ordered nested route table.
  */
 export function buildRoutes(entries: readonly RouteModuleEntry[]): CompiledRoute[] {
   const layoutMap = new Map<string, LayoutEntry>();
-  const pageEntries: { dirParts: string[]; routeSegments: string[]; entry: RouteModuleEntry }[] =
-    [];
+  const pageEntries: {
+    cleanPath: string;
+    dirParts: string[];
+    routeSegments: string[];
+    entry: RouteModuleEntry;
+  }[] = [];
 
   for (const entry of entries) {
     const clean = normalizeRouteFile(entry.file);
@@ -175,35 +183,53 @@ export function buildRoutes(entries: readonly RouteModuleEntry[]): CompiledRoute
       continue;
     }
 
-    const routeSegments = base === "index" ? dirParts : [...dirParts, base];
-    pageEntries.push({ dirParts, routeSegments, entry });
+    const rawSegments = base === "index" ? dirParts : [...dirParts, base];
+    const routeSegments = rawSegments.filter((seg) => !isGroupSegment(seg));
+    pageEntries.push({ cleanPath: clean, dirParts, routeSegments, entry });
   }
 
-  const compiled: CompiledRoute[] = pageEntries.map(({ dirParts, routeSegments, entry }) => {
-    const { pattern, regex, paramNames, score } = compilePattern(routeSegments);
+  const seenStaticOrShapePatterns = new Map<string, string>();
 
-    // Collect ancestor layouts from root ('/') down to deepest directory
-    const layouts: LayoutEntry[] = [];
-    const rootLayout = layoutMap.get("/");
-    if (rootLayout) layouts.push(rootLayout);
-    let accum = "";
-    for (const part of dirParts) {
-      accum += "/" + part;
-      const l = layoutMap.get(accum);
-      if (l) layouts.push(l);
-    }
+  const compiled: CompiledRoute[] = pageEntries.map(
+    ({ cleanPath, dirParts, routeSegments, entry }) => {
+      const { pattern, regex, paramNames, score } = compilePattern(routeSegments);
 
-    return {
-      id: `page:${pattern}`,
-      pattern,
-      regex,
-      paramNames,
-      score,
-      layouts,
-      page: entry.component,
-      pageLoad: entry.load,
-    };
-  });
+      const canonicalShape = routeSegments
+        .map((s) =>
+          s.startsWith("[...") ? "*" : s.startsWith("[") || s.startsWith(":") ? ":param" : s,
+        )
+        .join("/");
+      const conflictFile = seenStaticOrShapePatterns.get(canonicalShape);
+      if (conflictFile !== undefined) {
+        throw new Error(
+          `[c7t] Ambiguous duplicate route pattern "${pattern}" defined by both "${conflictFile}" and "${entry.file}".`,
+        );
+      }
+      seenStaticOrShapePatterns.set(canonicalShape, entry.file);
+
+      // Collect ancestor layouts from root ('/') down to deepest directory (including `(group)` folders!)
+      const layouts: LayoutEntry[] = [];
+      const rootLayout = layoutMap.get("/");
+      if (rootLayout) layouts.push(rootLayout);
+      let accum = "";
+      for (const part of dirParts) {
+        accum += "/" + part;
+        const l = layoutMap.get(accum);
+        if (l) layouts.push(l);
+      }
+
+      return {
+        id: `page:${cleanPath}`,
+        pattern,
+        regex,
+        paramNames,
+        score,
+        layouts,
+        page: entry.component,
+        pageLoad: entry.load,
+      };
+    },
+  );
 
   compiled.sort((a, b) => b.score - a.score || a.pattern.localeCompare(b.pattern));
   return compiled;
