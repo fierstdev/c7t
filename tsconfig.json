@@ -18,6 +18,9 @@
       "@fierst/c7t/client": ["./src/client.ts"],
       "@fierst/c7t/router": ["./src/router.ts"],
       "@fierst/c7t/server": ["./src/server.ts"],
+      "@fierst/c7t/ssg": ["./src/ssg.ts"],
+      "@fierst/c7t/node": ["./src/adapters/node.ts"],
+      "@fierst/c7t/cloudflare": ["./src/adapters/cloudflare.ts"],
       "@fierst/c7t/vite": ["./src/vite.ts"]
     }
   },

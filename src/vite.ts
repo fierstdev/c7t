@@ -1,7 +1,7 @@
 // @fierst/c7t/vite — Oxc Compiler Transform (Colocated `server()` + `*.server.ts` + Dead-Import Stripping) & Vite+ Plugin
 
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join, relative } from "node:path";
 import { parseSync, visitorKeys, type Node, type Program } from "oxc-parser";
 import blokd, { type BlokdPluginOptions } from "@fierst/blokd/vite";
@@ -113,7 +113,12 @@ export function compileC7tModule(
   const isServerFile = isServerModulePath(cleanUrl);
   const hashIds = options.hashIds ?? false;
 
-  if (!isServerFile && !code.includes("server") && !code.includes("@fierst/c7t/server")) {
+  if (
+    !isServerFile &&
+    !code.includes("server") &&
+    !code.includes("@fierst/c7t/server") &&
+    !code.includes("prerender")
+  ) {
     return null;
   }
 
@@ -278,7 +283,47 @@ export function compileC7tModule(
     }
   }
 
-  if (serverLocalNames.size === 0 && (!hasServerSubpathImport || options.ssr)) {
+  // Detect build-time `export const prerender = () => ...` / `export async function prerender()`
+  // so client builds replace the generator function with `true` and prune server-only imports (`node:fs`, `db`)!
+  const prerenderFnEdits: TextEdit[] = [];
+  const prerenderStrippedRanges: (readonly [number, number])[] = [];
+  if (!options.ssr) {
+    for (const stmt of program.body) {
+      if (stmt.type !== "ExportNamedDeclaration" || stmt.exportKind === "type") continue;
+      const decl = stmt.declaration;
+      if (decl?.type === "FunctionDeclaration" && decl.id?.name === "prerender") {
+        prerenderFnEdits.push({
+          start: stmt.start,
+          end: stmt.end,
+          replacement: "export const prerender = true;",
+        });
+        prerenderStrippedRanges.push([stmt.start, stmt.end]);
+      } else if (decl?.type === "VariableDeclaration") {
+        for (const item of decl.declarations) {
+          if (item.id.type === "Identifier" && item.id.name === "prerender" && item.init) {
+            const unwrapped = unwrapExpr(item.init);
+            if (
+              unwrapped?.type === "ArrowFunctionExpression" ||
+              unwrapped?.type === "FunctionExpression"
+            ) {
+              prerenderFnEdits.push({
+                start: item.init.start,
+                end: item.init.end,
+                replacement: "true",
+              });
+              prerenderStrippedRanges.push([item.init.start, item.init.end]);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (
+    serverLocalNames.size === 0 &&
+    prerenderFnEdits.length === 0 &&
+    (!hasServerSubpathImport || options.ssr)
+  ) {
     return null;
   }
 
@@ -328,7 +373,7 @@ export function compileC7tModule(
 
   findCalls(program);
 
-  if (colocatedCalls.length === 0) {
+  if (colocatedCalls.length === 0 && prerenderFnEdits.length === 0) {
     if (!options.ssr && hasServerSubpathImport) {
       throw new Error(
         `[c7t] "${cleanUrl}" imports server-only module "@fierst/c7t/server" in client code outside a server(...) block.`,
@@ -344,6 +389,7 @@ export function compileC7tModule(
   }));
 
   if (options.ssr) {
+    if (colocatedCalls.length === 0) return null;
     const edits: TextEdit[] = colocatedCalls.map((c) => {
       const firstArg = (c.callNode as any).arguments[0] as Node;
       return {
@@ -359,10 +405,13 @@ export function compileC7tModule(
   }
 
   // Client Build for Colocated File:
-  // 1. Replace every `server(...)` call with `__c7tRpc(id)` / `__c7tStream(id)`
-  // 2. Collect runtime identifiers referenced OUTSIDE stripped `server(...)` ranges
-  // 3. Prune dead server-only imports (`db`, `valibot`, `req`, `cookies`, `server`)!
-  const strippedRanges = colocatedCalls.map((c) => [c.callNode.start, c.callNode.end] as const);
+  // 1. Replace every `server(...)` call with `__c7tRpc(id)` / `__c7tStream(id)` & `prerender = fn` with `true`
+  // 2. Collect runtime identifiers referenced OUTSIDE stripped ranges
+  // 3. Prune dead server-only imports (`db`, `valibot`, `node:fs`, `req`, `cookies`, `server`)!
+  const strippedRanges: (readonly [number, number])[] = [
+    ...colocatedCalls.map((c) => [c.callNode.start, c.callNode.end] as const),
+    ...prerenderStrippedRanges,
+  ];
   const isInsideStripped = (pos: number) => strippedRanges.some(([s, e]) => pos >= s && pos < e);
 
   const usedRuntimeIds = new Set<string>();
@@ -430,11 +479,14 @@ export function compileC7tModule(
 
   collectUsedIds(program);
 
-  const edits: TextEdit[] = colocatedCalls.map((c) => ({
-    start: c.callNode.start,
-    end: c.callNode.end,
-    replacement: `${c.isStream ? "__c7tStream" : "__c7tRpc"}(${JSON.stringify(c.id)})`,
-  }));
+  const edits: TextEdit[] = [
+    ...colocatedCalls.map((c) => ({
+      start: c.callNode.start,
+      end: c.callNode.end,
+      replacement: `${c.isStream ? "__c7tStream" : "__c7tRpc"}(${JSON.stringify(c.id)})`,
+    })),
+    ...prerenderFnEdits,
+  ];
 
   for (const stmt of program.body) {
     if (stmt.type !== "ImportDeclaration" || stmt.importKind === "type") continue;
@@ -486,7 +538,10 @@ export function compileC7tModule(
   if (needRpc) clientSpecs.push("createRpcStub as __c7tRpc");
   if (needStream) clientSpecs.push("createStreamStub as __c7tStream");
 
-  const header = `import { ${clientSpecs.join(", ")} } from '@fierst/c7t/client';\n`;
+  const header =
+    clientSpecs.length > 0
+      ? `import { ${clientSpecs.join(", ")} } from '@fierst/c7t/client';\n`
+      : "";
   return {
     code: header + applyEdits(code, edits),
     rpcs,
@@ -505,6 +560,59 @@ export interface C7tPluginOptions {
   hashIds?: boolean;
   /** Forwarded options to `@fierst/blokd/vite` */
   blokd?: BlokdPluginOptions;
+}
+
+const HTTP_METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]);
+
+function inspectRouteModuleExports(fullPath: string): {
+  hasDefault: boolean;
+  httpMethods: string[];
+  hasPrerender: boolean;
+  hasCsr: boolean;
+} {
+  try {
+    const src = readFileSync(fullPath, "utf-8");
+    const prog = parseProgram(src, fullPath);
+    let hasDefault = false;
+    let hasPrerender = false;
+    let hasCsr = false;
+    const httpMethods: string[] = [];
+
+    for (const stmt of prog.body) {
+      if (stmt.type === "ExportDefaultDeclaration") {
+        hasDefault = true;
+        continue;
+      }
+      if (stmt.type !== "ExportNamedDeclaration" || stmt.exportKind === "type") continue;
+      const decl = stmt.declaration;
+      if (decl?.type === "FunctionDeclaration" && decl.id) {
+        const name = decl.id.name;
+        if (HTTP_METHODS.has(name)) httpMethods.push(name);
+        if (name === "prerender") hasPrerender = true;
+      } else if (decl?.type === "VariableDeclaration") {
+        for (const d of decl.declarations) {
+          if (d.id.type === "Identifier") {
+            const name = d.id.name;
+            if (HTTP_METHODS.has(name)) httpMethods.push(name);
+            if (name === "prerender") hasPrerender = true;
+            if (name === "csr") hasCsr = true;
+          }
+        }
+      }
+      for (const spec of stmt.specifiers) {
+        if ((spec as any).exportKind === "type") continue;
+        const exported =
+          spec.exported.type === "Identifier" ? spec.exported.name : spec.exported.value;
+        if (exported === "default") hasDefault = true;
+        if (HTTP_METHODS.has(exported)) httpMethods.push(exported);
+        if (exported === "prerender") hasPrerender = true;
+        if (exported === "csr") hasCsr = true;
+      }
+    }
+    return { hasDefault, httpMethods, hasPrerender, hasCsr };
+  } catch {
+    return { hasDefault: true, httpMethods: [], hasPrerender: false, hasCsr: false };
+  }
 }
 
 function scanRouteFiles(absRoutesDir: string): string[] {
@@ -618,7 +726,7 @@ export function c7t(options: C7tPluginOptions = {}): any[] {
       if (id === virtualClientEntryId) return resolvedVirtualClientEntryId;
       if (id === virtualDefaultServerId) return resolvedVirtualDefaultServerId;
     },
-    load(id: string) {
+    load(id: string, loadOpts?: { ssr?: boolean }) {
       if (id === resolvedVirtualClientEntryId) {
         return (
           `import { routes } from ${JSON.stringify(virtualRoutesId)};\n` +
@@ -630,25 +738,50 @@ export function c7t(options: C7tPluginOptions = {}): any[] {
       }
       if (id === resolvedVirtualDefaultServerId) {
         return (
-          `import { routes } from ${JSON.stringify(virtualRoutesId)};\n` +
+          `import { routeEntries } from ${JSON.stringify(virtualRoutesId)};\n` +
           `import { _setDefaultRoutes, createServer } from '@fierst/c7t/server';\n` +
-          `_setDefaultRoutes(routes, ${JSON.stringify(devClientRevivalUrl)});\n` +
-          `export default createServer({ routes });\n`
+          `_setDefaultRoutes(routeEntries, ${JSON.stringify(devClientRevivalUrl)});\n` +
+          `export default createServer({ routes: routeEntries });\n`
         );
       }
       if (id !== resolvedVirtualRoutesId) return null;
+      const isSsrLoad = Boolean(loadOpts?.ssr);
       const absRoutes = join(rootDir || process.cwd(), routesDirRel);
       const files = scanRouteFiles(absRoutes);
       const imports: string[] = [];
       const entries: string[] = [];
-      files.forEach((fullPath, i) => {
+      let modIdx = 0;
+
+      for (const fullPath of files) {
+        const meta = inspectRouteModuleExports(fullPath);
+        // Never bundle server-only HTTP API endpoints (`GET`, `POST`, etc. without UI `default`) into the browser!
+        if (!isSsrLoad && !meta.hasDefault) continue;
+
+        const i = modIdx++;
         const relFromRoutes = relative(absRoutes, fullPath).replace(/\\/g, "/");
         const viteUrl = toRelUrl(fullPath);
         imports.push(`import * as _r${i} from ${JSON.stringify(viteUrl)};`);
-        entries.push(
-          `  { file: ${JSON.stringify(relFromRoutes)}, component: _r${i}.default, load: () => import(${JSON.stringify(viteUrl)}) }`,
-        );
-      });
+
+        const propParts = [`file: ${JSON.stringify(relFromRoutes)}`];
+        if (meta.hasDefault) {
+          propParts.push(`component: _r${i}.default`);
+          propParts.push(`load: () => import(${JSON.stringify(viteUrl)})`);
+        }
+        if (meta.hasPrerender) {
+          propParts.push(
+            isSsrLoad ? `prerender: _r${i}.prerender` : `prerender: Boolean(_r${i}.prerender)`,
+          );
+        }
+        if (meta.hasCsr) {
+          propParts.push(`csr: _r${i}.csr`);
+        }
+        if (isSsrLoad && meta.httpMethods.length > 0) {
+          const methodList = meta.httpMethods.map((m) => `${m}: _r${i}.${m}`).join(", ");
+          propParts.push(`handlers: { ${methodList} }`);
+        }
+        entries.push(`  { ${propParts.join(", ")} }`);
+      }
+
       return (
         `import { buildRoutes } from '@fierst/c7t';\n` +
         imports.join("\n") +
@@ -677,7 +810,7 @@ export function c7t(options: C7tPluginOptions = {}): any[] {
       ) {
         const revivalTarget = isBuild ? undefined : devClientRevivalUrl;
         workingCode =
-          `import { routes as __c7tAutoRoutes } from ${JSON.stringify(virtualRoutesId)};\n` +
+          `import { routeEntries as __c7tAutoRoutes } from ${JSON.stringify(virtualRoutesId)};\n` +
           `import { _setDefaultRoutes as __c7tSetDefaultRoutes } from '@fierst/c7t/server';\n` +
           `__c7tSetDefaultRoutes(__c7tAutoRoutes, ${JSON.stringify(revivalTarget)});\n` +
           workingCode;

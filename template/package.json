@@ -1,0 +1,21 @@
+{
+  "name": "c7t-starter",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vp dev",
+    "build": "vp build",
+    "check": "vp check"
+  },
+  "dependencies": {
+    "@fierst/blokd": "^1.2.3",
+    "@fierst/c7t": "^0.1.0",
+    "hono": "^4.7.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.9",
+    "typescript": "^6.0.3",
+    "vite-plus": "^1.0.0"
+  }
+}

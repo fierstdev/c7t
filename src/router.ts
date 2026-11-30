@@ -12,6 +12,7 @@ import {
   type ComponentHandle,
   type View,
 } from "@fierst/blokd";
+import { runWithStaticReceiptSidecar, type EncodedReceiptStore } from "./receipts.ts";
 
 // =============================================================================
 // 1. Zero-Codegen Type-Level Route Parameter Inference (`RouteProps<'/projects/[id]'>`)
@@ -40,11 +41,29 @@ export interface RouteProps<Path extends string = string> {
 // =============================================================================
 // 2. Route Definitions & File-System Path Conventions (`src/routes/**`)
 // =============================================================================
+export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS";
+
+export type ApiRouteHandler = (c: any) => Response | Promise<Response>;
+
 export interface RouteModuleEntry {
-  /** Route file path relative to routes root (e.g. 'layout.tsx', 'index.tsx', 'projects/[id].tsx') */
+  /** Route file path relative to routes root (e.g. 'layout.tsx', 'index.tsx', 'projects/[id].tsx', 'api/stripe.ts') */
   readonly file: string;
-  readonly component: ComponentFn<any>;
-  readonly load?: () => Promise<{ default: ComponentFn<any> }>;
+  readonly component?: ComponentFn<any>;
+  readonly load?: () => Promise<any>;
+  /** Opt-in static prerendering (`true` or async param generator `() => [{ id: 'alpha' }]`) */
+  readonly prerender?: boolean | (() => any[] | Promise<any[]>);
+  /** Set `false` to emit pure 0-KB JS static HTML with zero island/revival scripts */
+  readonly csr?: boolean;
+  /** File-system HTTP verb handlers (`export async function GET(c)`, `POST(c)`, etc.) */
+  readonly handlers?: Partial<Record<HttpMethod, ApiRouteHandler>>;
+}
+
+export interface CompiledApiRoute {
+  readonly id: string;
+  readonly honoPath: string;
+  readonly score: number;
+  readonly prerender?: boolean;
+  readonly handlers: Partial<Record<HttpMethod, ApiRouteHandler>>;
 }
 
 export interface CompiledRoute {
@@ -55,14 +74,16 @@ export interface CompiledRoute {
   readonly score: number;
   readonly layouts: readonly LayoutEntry[];
   readonly page: ComponentFn<any>;
-  readonly pageLoad?: () => Promise<{ default: ComponentFn<any> }>;
+  readonly pageLoad?: () => Promise<any>;
+  readonly prerender?: boolean;
+  readonly csr?: boolean;
 }
 
 export interface LayoutEntry {
   readonly id: string;
   readonly prefix: string;
   readonly component: ComponentFn<any>;
-  readonly load?: () => Promise<{ default: ComponentFn<any> }>;
+  readonly load?: () => Promise<any>;
 }
 
 export interface MatchedSegment {
@@ -73,10 +94,13 @@ export interface MatchedSegment {
 }
 
 export interface NestedRouteMatch {
+  readonly route: CompiledRoute;
   readonly pathname: string;
   readonly search: URLSearchParams;
   readonly params: Record<string, string>;
   readonly stack: readonly MatchedSegment[];
+  readonly prerender?: boolean;
+  readonly csr?: boolean;
 }
 
 export interface C7tRouteInfo {
@@ -167,6 +191,7 @@ export function buildRoutes(entries: readonly RouteModuleEntry[]): CompiledRoute
   }[] = [];
 
   for (const entry of entries) {
+    if (!entry.component) continue;
     const clean = normalizeRouteFile(entry.file);
     const parts = clean.split("/").filter(Boolean);
     const base = parts.at(-1) ?? "";
@@ -225,14 +250,57 @@ export function buildRoutes(entries: readonly RouteModuleEntry[]): CompiledRoute
         paramNames,
         score,
         layouts,
-        page: entry.component,
+        page: entry.component!,
         pageLoad: entry.load,
+        prerender: Boolean(entry.prerender),
+        csr: entry.csr,
       };
     },
   );
 
   compiled.sort((a, b) => b.score - a.score || a.pattern.localeCompare(b.pattern));
   return compiled;
+}
+
+/**
+ * Compile file-system HTTP endpoint entries (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS`)
+ * into specificity-ordered Hono route definitions.
+ */
+export function buildApiRoutes(entries: readonly RouteModuleEntry[]): CompiledApiRoute[] {
+  const apiRoutes: CompiledApiRoute[] = [];
+
+  for (const entry of entries) {
+    if (!entry.handlers) continue;
+    const activeHandlers: Partial<Record<HttpMethod, ApiRouteHandler>> = {};
+    let count = 0;
+    for (const method of ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"] as const) {
+      if (typeof entry.handlers[method] === "function") {
+        activeHandlers[method] = entry.handlers[method];
+        count++;
+      }
+    }
+    if (count === 0) continue;
+
+    const clean = normalizeRouteFile(entry.file);
+    const parts = clean.split("/").filter(Boolean);
+    const base = parts.at(-1) ?? "";
+    if (base === "layout" || base === "_layout") continue;
+    const dirParts = parts.slice(0, -1);
+    const rawSegments = base === "index" ? dirParts : [...dirParts, base];
+    const routeSegments = rawSegments.filter((seg) => !isGroupSegment(seg));
+    const { pattern, score } = compilePattern(routeSegments);
+
+    apiRoutes.push({
+      id: `api:${clean}`,
+      honoPath: pattern,
+      score,
+      prerender: Boolean(entry.prerender),
+      handlers: activeHandlers,
+    });
+  }
+
+  apiRoutes.sort((a, b) => b.score - a.score || a.honoPath.localeCompare(b.honoPath));
+  return apiRoutes;
 }
 
 function decodeParam(raw: string): string {
@@ -275,10 +343,13 @@ export function matchNestedRoutes(
     ];
 
     return {
+      route,
       pathname,
       search: parsed.searchParams,
       params,
       stack,
+      prerender: route.prerender,
+      csr: route.csr,
     };
   }
 
@@ -371,15 +442,25 @@ export interface ClientRouterOptions {
   initialUrl?: string;
   transitions?: boolean;
   wakeIsland?: (island: Element) => Promise<boolean>;
+  fetch?: typeof globalThis.fetch;
+  onNavigate?: () => void;
+}
+
+function toSidecarUrl(pathname: string): string {
+  const clean = pathname.split("?")[0].split("#")[0] || "/";
+  return clean === "/" ? "/__c7t.json" : `${clean.replace(/\/+$/, "")}/__c7t.json`;
 }
 
 /**
- * Install client-side nested layout navigation.
+ * Install client-side nested layout navigation with hover preloading and SSG `__c7t.json` sidecar support.
  * Keeps unchanged parent layouts (`RootLayout`) mounted with local `let` & `Context` state intact,
  * while tearing down outgoing child route generators (`finally` + `AbortSignal`) and mounting the new leaf.
  */
 export function installClientRouter(options: ClientRouterOptions): () => void {
   const { routes, transitions = true } = options;
+  const fetcher =
+    options.fetch ??
+    (typeof globalThis.fetch === "function" ? globalThis.fetch.bind(globalThis) : null);
   const rootEl =
     options.rootElement ??
     (typeof document !== "undefined" ? (document.getElementById("app") ?? document.body) : null);
@@ -391,7 +472,38 @@ export function installClientRouter(options: ClientRouterOptions): () => void {
 
   let currentMatch = matchNestedRoutes(routes, initialUrl);
   const dynamicHandles = new Map<number, ComponentHandle>();
+  const preloadedRoutes = new Set<string>();
+  const sidecarCache = new Map<string, Promise<EncodedReceiptStore | null>>();
   const ac = new AbortController();
+
+  function fetchSidecar(pathname: string): Promise<EncodedReceiptStore | null> {
+    const url = toSidecarUrl(pathname);
+    let cached = sidecarCache.get(url);
+    if (!cached) {
+      cached = fetcher
+        ? fetcher(url, { headers: { Accept: "application/json" } })
+            .then((res) => (res.ok ? (res.json() as Promise<EncodedReceiptStore>) : null))
+            .catch(() => null)
+        : Promise.resolve(null);
+      sidecarCache.set(url, cached);
+    }
+    return cached;
+  }
+
+  function preloadHref(href: string) {
+    const matched = matchNestedRoutes(routes, href);
+    if (!matched) return;
+    if (!preloadedRoutes.has(matched.route.id)) {
+      preloadedRoutes.add(matched.route.id);
+      void matched.route.pageLoad?.();
+      for (const layout of matched.route.layouts) {
+        void layout.load?.();
+      }
+    }
+    if (matched.prerender) {
+      void fetchSidecar(matched.pathname);
+    }
+  }
 
   function disposeFromDepth(depth: number) {
     for (const [d, handle] of Array.from(dynamicHandles.entries())) {
@@ -416,11 +528,15 @@ export function installClientRouter(options: ClientRouterOptions): () => void {
       ) {
         divergeDepth++;
       }
-      // Identical route & URL: nothing to remount
+      // Identical route & URL: notify search param listeners and skip remount
       if (divergeDepth === currentMatch.stack.length && divergeDepth === nextMatch.stack.length) {
+        options.onNavigate?.();
         return;
       }
     }
+
+    // If navigating to a statically prerendered SSG route, load its `__c7t.json` sidecar (0 server RPCs!)
+    const sidecarStore = nextMatch.prerender ? await fetchSidecar(nextMatch.pathname) : null;
 
     // If keeping an outer SSR layout that hasn't revived yet, wake it first so its Context is live!
     if (divergeDepth > 0) {
@@ -446,18 +562,21 @@ export function installClientRouter(options: ClientRouterOptions): () => void {
 
       container.innerHTML = "";
       const subView = buildMatchedRouteView(nextMatch, divergeDepth);
-      const handle = mountComponent(
-        () => subView,
-        {},
-        container,
-        null,
-        undefined,
-        undefined,
-        nextMatch.stack[divergeDepth].instanceKey,
-        parentCtx,
+      const handle = runWithStaticReceiptSidecar(sidecarStore, () =>
+        mountComponent(
+          () => subView,
+          {},
+          container,
+          null,
+          undefined,
+          undefined,
+          nextMatch.stack[divergeDepth].instanceKey,
+          parentCtx,
+        ),
       );
       dynamicHandles.set(divergeDepth, handle);
       currentMatch = nextMatch;
+      options.onNavigate?.();
     };
 
     if (
@@ -494,6 +613,16 @@ export function installClientRouter(options: ClientRouterOptions): () => void {
     const onPop = () => {
       void applyNavigation(window.location.pathname + window.location.search, transitions);
     };
+    const onHoverOrFocus = (e: Event) => {
+      const target = e.target;
+      const el = target instanceof Element ? target : null;
+      const a = el?.closest?.("a[href]") as HTMLAnchorElement | null;
+      if (!a || a.target || a.hasAttribute("download") || a.hasAttribute("data-c7t-reload")) return;
+      if (a.getAttribute("data-c7t-preload") === "off") return;
+      const href = a.getAttribute("href");
+      if (!href || !href.startsWith("/") || href.startsWith("//")) return;
+      preloadHref(href);
+    };
     const onClick = (e: MouseEvent) => {
       if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey)
         return;
@@ -507,6 +636,14 @@ export function installClientRouter(options: ClientRouterOptions): () => void {
     };
 
     window.addEventListener("popstate", onPop, { signal: ac.signal });
+    rootEl.ownerDocument.addEventListener("pointerenter", onHoverOrFocus, {
+      capture: true,
+      signal: ac.signal,
+    });
+    rootEl.ownerDocument.addEventListener("focusin", onHoverOrFocus, {
+      capture: true,
+      signal: ac.signal,
+    });
     rootEl.ownerDocument.addEventListener("click", onClick, { signal: ac.signal });
   }
 

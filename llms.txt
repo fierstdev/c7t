@@ -1,0 +1,138 @@
+# c7t ("Construct" — `@fierst/c7t`) — LLM & Developer Reference
+
+`c7t` is a full-stack generator meta-framework built on `@fierst/blokd`, Hono, and Vite+ (`vp`).
+It eliminates route loaders, server actions, `<Suspense>` wrappers, `'use client'` / `'use server'` directives, `$` runes, and VDOM diffing.
+
+## Core Rules (Read First — Do NOT Use React/Next Patterns)
+- **NO `'use client'` or `'use server'` string directives.**
+- **NO React hooks (`useState`, `useEffect`, `useOptimistic`, `useMemo`).**
+- **Local component state is plain TypeScript `let`** (`let draft = ''; let open = true;`).
+- **Two-way form binding uses `bind:value`, `bind:checked`, `bind:open`** (`<input bind:value={draft} />`).
+- **JSX uses standard HTML `class` (not `className`)** and supports `class:active={flag}`, `style:color={val}`, `var:accent={val}`.
+- **Shared cross-component state uses callable `signal(initial)`:** Read via `user()`, write via `user.set(next)` or `user.update(fn)`, read untracked via `user.peek()`.
+- **Reactive live views return a render closure `return () => (<section>...</section>)`** from `function`, `function*`, or `async function*` components.
+
+---
+
+## 1. Defining Server Functions & Streaming Workflows (`server()`)
+`server()` can live in dedicated `*.server.ts` files OR colocated directly inside `.tsx` route files (`@fierst/c7t/vite` strips server bodies and dead server-only imports from client bundles automatically).
+
+```tsx
+import * as v from 'valibot';
+import { server, head, ValidationError, type RouteProps } from '@fierst/c7t';
+import { req } from '@fierst/c7t/server';
+import { db } from '../../lib/db';
+
+// 1. Read query (dual-protocol: `yield*` in generator setup, `await` in handlers)
+export const getTasks = server(async (projectId: string) => {
+  return db.tasks.where({ projectId });
+});
+
+// 2. Validated mutation (any Standard Schema v1 library: Valibot, Zod, ArkType)
+const CreateSchema = v.object({
+  projectId: v.string(),
+  title: v.pipe(v.string(), v.trim(), v.minLength(2)),
+});
+
+export const createTask = server(CreateSchema, async ({ projectId, title }) => {
+  return db.tasks.insert({ projectId, title, authorId: req.user?.id });
+});
+
+// 3. Bidirectional NDJSON streaming workflow (`async function*`)
+export const importCsv = server(async function* (projectId: string, csv: string) {
+  const rows = csv.split('\n').filter(Boolean);
+  for (let i = 0; i < rows.length; i++) {
+    await db.tasks.insert({ projectId, title: rows[i] });
+    yield { progress: Math.round(((i + 1) / rows.length) * 100) };
+  }
+});
+
+// 4. Route component (`src/routes/projects/[id].tsx`)
+export default function* ProjectPage({ params }: RouteProps<'/projects/[id]'>) {
+  // Runs on SSR, records deterministic State Receipt, revives in 0 microtasks on client!
+  let tasks = yield* getTasks(params.id);
+  let draft = '';
+  let fieldErrors: Record<string, string> = {};
+  let progress = -1;
+
+  head({ title: `Project ${params.id}` });
+
+  return () => (
+    <section>
+      <form
+        onSubmit={async (e) => {
+          e.preventDefault();
+          const prev = tasks;
+          const tempId = `tmp-${crypto.randomUUID()}`;
+          tasks = [{ id: tempId, title: draft, done: false }, ...tasks];
+          const submitted = draft;
+          draft = '';
+
+          try {
+            // Inside event handlers, call the exact same `server()` function with `await`!
+            // File / Blob arguments automatically switch to multipart/form-data!
+            const saved = await createTask({ projectId: params.id, title: submitted });
+            tasks = tasks.map((t) => (t.id === tempId ? saved : t));
+          } catch (err) {
+            tasks = prev;
+            draft = submitted;
+            if (err instanceof ValidationError) fieldErrors = err.fields;
+          }
+        }}
+      >
+        <input bind:value={draft} />
+        {fieldErrors.title && <p class="error">{fieldErrors.title}</p>}
+        <button type="submit">Add</button>
+      </form>
+
+      <button
+        onClick={async () => {
+          for await (const step of importCsv(params.id, 'A\nB\nC')) {
+            progress = step.progress; // Auto-flushes compiled DOM slots on each chunk!
+          }
+        }}
+      >
+        Import ({progress}%)
+      </button>
+    </section>
+  );
+}
+```
+
+- **Parallel SSR/Receipt steps:** `const [user, tasks] = yield* all([getUser(), getTasks(params.id)]);`
+- **Streaming SSR skeleton:** In an `async function*` component, `yield <Skeleton />;` before `yield* slowQuery()` streams an immediate shell and swaps out-of-order.
+
+---
+
+## 2. Routing, Nested Layouts, `(group)` Folders, & HTTP Endpoints
+File-system routes live in `src/routes/**` (no `src/server.ts` required unless customizing middleware):
+- `src/routes/layout.tsx` -> Persistent root layout (`<main>{props.children}</main>`).
+- `src/routes/(marketing)/layout.tsx` & `src/routes/(app)/layout.tsx` -> Disjoint pathless group layouts without URL prefixes.
+- `src/routes/projects/[id].tsx` -> `/projects/:id` (`RouteProps<'/projects/[id]'>`).
+- `src/routes/docs/[...slug].tsx` -> `/docs/*` catch-all.
+- `src/routes/api/webhooks/stripe.ts` -> Export `GET`, `POST`, `PUT`, `PATCH`, `DELETE` `(c) => Response` handlers directly on Hono.
+- **URL Search Params (`Signal<T>`):**
+  `const q = searchParam('q', '');` -> `<input bind:value={q} />` syncs `?q=...` automatically.
+
+---
+
+## 3. Server Context, Signed Sessions, & Validated Env
+- **Request context (`@fierst/c7t/server`):** `req.url`, `req.headers`, `req.env` (Cloudflare bindings), `req.user` (via Hono `c.set('user', ...)`), `cookies.get/set/delete`, `throw redirect('/login')`, `throw notFound()`.
+- **Web-Crypto HMAC-SHA256 Sessions (`@fierst/c7t/server`):**
+  `const session = createSession<{ userId: string }>({ secret: env.SESSION_SECRET });` -> `await session.get()`, `await session.set({ userId })`, `session.clear()`.
+- **Unified Env (`@fierst/c7t`):**
+  `export const env = defineEnv({ server: { SESSION_SECRET: v.string() }, public: { PUBLIC_NAME: v.string() } });`
+
+---
+
+## 4. Static Site Generation (SSG) & Hybrid Prerendering (`@fierst/c7t/ssg`)
+- Per-route static HTML + `__c7t.json` receipt sidecar: `export const prerender = true;`
+- Dynamic static paths: `export const prerender = async () => [{ slug: 'hello' }];` (server-only imports inside `prerender` are stripped on client builds).
+- Pure 0-KB JS static HTML page: `export const csr = false;`
+- Whole-site static build: `prerenderApp({ app, routes: routeEntries, outDir: 'dist/client', mode: 'all' })` crawls `<a href>` links automatically and emits static `.html`, `__c7t.json` sidecars (so client `<a href>` navigation works with 0 server RPCs), and non-HTML `GET` endpoints (`/sitemap.xml`, `/rss.xml`).
+
+---
+
+## 5. Production Deployment Adapters
+- **Node.js:** `import { serveNode } from '@fierst/c7t/node'; serveNode(app, { port: 3000 });`
+- **Cloudflare Workers:** `import { cloudflareAdapter } from '@fierst/c7t/cloudflare'; export default cloudflareAdapter(app);`

@@ -11,8 +11,10 @@ import {
   type ServerCall,
   type StreamWireFrame,
 } from "./protocol.ts";
+import { containsBinaryData, encodeMultipartRpcArgs } from "./multipart.ts";
 import { installReceiptResolver, type EncodedReceiptStore } from "./receipts.ts";
 import { installClientRouter, navigate, type CompiledRoute } from "./router.ts";
+import { _notifySearchParamsChanged } from "./search-params.ts";
 
 export interface C7tClientConfig {
   /** Base endpoint prefix for RPC calls (default: '/_c7t/rpc') */
@@ -62,15 +64,20 @@ export function createRpcStub<TArgs extends unknown[], TReturn>(
     const callerOwner = _getActiveOwner();
     return createServerCall<TReturn>(fnId, args, async (stepSignal) => {
       const signal = stepSignal ?? callerOwner?.signal;
+      const isMultipart = containsBinaryData(args);
+      const headers: Record<string, string> = {
+        Accept: "application/json",
+        "X-C7T-RPC": "1",
+      };
+      if (!isMultipart) {
+        headers["Content-Type"] = "application/json";
+      }
+
       const res = await getFetch()(getRpcUrl(fnId), {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
-          "X-C7T-RPC": "1",
-        },
+        headers,
         credentials: "same-origin",
-        body: JSON.stringify({ args }),
+        body: isMultipart ? encodeMultipartRpcArgs(args) : JSON.stringify({ args }),
         signal,
       });
 
@@ -254,6 +261,8 @@ export function installC7t(options: InstallC7tOptions = {}): () => void {
         rootElement: options.rootElement,
         initialUrl: options.initialUrl,
         transitions: options.transitions,
+        fetch: getFetch(),
+        onNavigate: _notifySearchParamsChanged,
       })
     : () => {};
 

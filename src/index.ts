@@ -1,5 +1,6 @@
 // @fierst/c7t ("Construct") — Isomorphic Core Entry Point
 
+import { defineEnv, type DefineEnvOptions, type EnvSchemaMap } from "./env.ts";
 import { head, type HeadConfig } from "./head.ts";
 import {
   HttpStatusError,
@@ -22,6 +23,7 @@ import {
 } from "./protocol.ts";
 import {
   Outlet,
+  buildApiRoutes,
   buildMatchedRouteView,
   buildRoutes,
   c7tRouteContext,
@@ -29,14 +31,18 @@ import {
   matchNestedRoutes,
   navigate,
   useRoute,
+  type ApiRouteHandler,
   type C7tRouteInfo,
+  type CompiledApiRoute,
   type CompiledRoute,
   type ExtractRouteParams,
+  type HttpMethod,
   type MatchedSegment,
   type NestedRouteMatch,
   type RouteModuleEntry,
   type RouteProps,
 } from "./router.ts";
+import { searchParam, type SearchParamOptions } from "./search-params.ts";
 
 // Re-export core Blokd primitives so single-file routes only need `@fierst/c7t` if desired
 export {
@@ -55,7 +61,9 @@ export {
 
 export {
   all,
+  defineEnv,
   head,
+  searchParam,
   redirect,
   notFound,
   unauthorized,
@@ -69,10 +77,14 @@ export {
   useRoute,
   c7tRouteContext,
   buildRoutes,
+  buildApiRoutes,
   matchNestedRoutes,
   buildMatchedRouteView,
   installClientRouter,
+  type DefineEnvOptions,
+  type EnvSchemaMap,
   type HeadConfig,
+  type SearchParamOptions,
   type ServerCall,
   type InferCallValue,
   type StandardSchemaV1,
@@ -82,6 +94,9 @@ export {
   type ExtractRouteParams,
   type RouteModuleEntry,
   type CompiledRoute,
+  type CompiledApiRoute,
+  type HttpMethod,
+  type ApiRouteHandler,
   type NestedRouteMatch,
   type MatchedSegment,
   type C7tRouteInfo,

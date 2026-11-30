@@ -11,12 +11,14 @@ import {
   type RevivalManifest,
 } from "@fierst/blokd/ssr";
 import { _comp, type ComponentFn, type View } from "@fierst/blokd";
+import { _setRequestEnvReader } from "./env.ts";
 import {
   _setServerHeadHook,
   applyHeadToState,
   renderCollectedHeadTags,
   type CollectedHeadState,
 } from "./head.ts";
+import { decodeMultipartRpcArgs } from "./multipart.ts";
 import {
   HttpStatusError,
   RedirectSignal,
@@ -31,12 +33,15 @@ import {
 } from "./protocol.ts";
 import { createReceiptCollector } from "./receipts.ts";
 import {
+  buildApiRoutes,
   buildMatchedRouteView,
   buildRoutes,
   matchNestedRoutes,
+  type CompiledApiRoute,
   type CompiledRoute,
   type RouteModuleEntry,
 } from "./router.ts";
+import { createSessionWithCookies, type SessionConfig, type SessionManager } from "./session.ts";
 
 // =============================================================================
 // 1. Augmentable Typed Request Context (`req` & `cookies` via AsyncLocalStorage)
@@ -66,6 +71,7 @@ export interface C7tRequest extends RequestContext {
 interface AlsStore {
   c: HonoContext;
   signal: AbortSignal;
+  isPrerender: boolean;
   headState: CollectedHeadState;
   onHeadUpdate?: () => void;
 }
@@ -80,12 +86,27 @@ _setServerHeadHook((config) => {
   return true;
 });
 
+_setRequestEnvReader(() => {
+  const store = requestAls.getStore();
+  return (store?.c.env as Record<string, unknown> | undefined) ?? undefined;
+});
+
 function requireStore(caller: string): AlsStore {
   const store = requestAls.getStore();
   if (!store) {
     throw new Error(`[c7t] \`${caller}\` was accessed outside an active HTTP/SSR request context.`);
   }
   return store;
+}
+
+function guardPrerenderDynamicAccess(store: AlsStore, apiName: string): void {
+  if (store.isPrerender) {
+    const pathname = new URL(store.c.req.url, "http://prerender.local").pathname;
+    throw new Error(
+      `[c7t SSG] Cannot call \`${apiName}\` while prerendering static route "${pathname}". ` +
+        `Keep dynamic cookie/session access inside non-prerendered routes or RPC handlers.`,
+    );
+  }
 }
 
 export function runWithRequestContext<R>(
@@ -95,9 +116,11 @@ export function runWithRequestContext<R>(
   onHeadUpdate?: () => void,
 ): R {
   const existing = requestAls.getStore();
+  const isPrerender = existing?.isPrerender ?? c.req.header("x-c7t-prerender") === "1";
   const store: AlsStore = {
     c,
     signal: signal ?? existing?.signal ?? c.req.raw.signal,
+    isPrerender,
     headState: existing?.headState ?? { meta: new Map() },
     onHeadUpdate: onHeadUpdate ?? existing?.onHeadUpdate,
   };
@@ -142,18 +165,41 @@ export const req: C7tRequest = new Proxy({} as C7tRequest, {
 
 export const cookies = {
   get(name: string): string | undefined {
-    const { c } = requireStore("cookies.get");
-    return getCookie(c, name);
+    const store = requireStore("cookies.get");
+    guardPrerenderDynamicAccess(store, "cookies.get");
+    return getCookie(store.c, name);
   },
   set(name: string, value: string, options?: CookieOptions): void {
-    const { c } = requireStore("cookies.set");
-    setCookie(c, name, value, { path: "/", ...options });
+    const store = requireStore("cookies.set");
+    guardPrerenderDynamicAccess(store, "cookies.set");
+    setCookie(store.c, name, value, { path: "/", ...options });
   },
   delete(name: string, options?: CookieOptions): void {
-    const { c } = requireStore("cookies.delete");
-    deleteCookie(c, name, { path: "/", ...options });
+    const store = requireStore("cookies.delete");
+    guardPrerenderDynamicAccess(store, "cookies.delete");
+    deleteCookie(store.c, name, { path: "/", ...options });
   },
 };
+
+export type { SessionConfig, SessionManager };
+
+/**
+ * Create a Web-Crypto (`HMAC-SHA256`) signed cookie session manager backed automatically
+ * by `c7t`'s request-scoped `cookies` store. Supports zero-downtime key rotation via `secret: [current, old]`.
+ */
+export function createSession<TData extends Record<string, any> = Record<string, any>>(
+  config: SessionConfig,
+): SessionManager<TData> {
+  return createSessionWithCookies<TData>(config, {
+    get: (name) => cookies.get(name),
+    set: (name, val, opts) => cookies.set(name, val, opts),
+    delete: (name, opts) => cookies.delete(name, opts),
+    isHttps: () => {
+      const store = requestAls.getStore();
+      return Boolean(store && store.c.req.url.startsWith("https://"));
+    },
+  });
+}
 
 // =============================================================================
 // 2. Server RPC & Streaming Generator Registry
@@ -336,14 +382,20 @@ async function handleRpcRequest(c: HonoContext, fnId: string): Promise<Response>
   }
 
   let args: unknown[] = [];
+  const contentType = c.req.header("content-type") ?? "";
   try {
-    const body = (await c.req.json()) as { args?: unknown[] };
-    if (Array.isArray(body?.args)) args = body.args;
+    if (contentType.includes("multipart/form-data")) {
+      const formData = await c.req.formData();
+      args = decodeMultipartRpcArgs(formData);
+    } else {
+      const body = (await c.req.json()) as { args?: unknown[] };
+      if (Array.isArray(body?.args)) args = body.args;
+    }
   } catch {
     return c.json(
       {
         ok: false,
-        error: { name: "BadRequestError", message: "Invalid JSON RPC body", status: 400 },
+        error: { name: "BadRequestError", message: "Invalid RPC request body", status: 400 },
       } satisfies RpcWireResponse,
       400,
     );
@@ -528,7 +580,23 @@ const DEFAULT_DEV_MANIFEST: RevivalManifest = {
   "@fierst/c7t/router": "/@id/@fierst/c7t/router",
 };
 
+const API_SENTINEL = "x-c7t-api-miss";
+
+function buildHonoApiSubApp(apiRoutes: readonly CompiledApiRoute[]): Hono<any> | null {
+  if (apiRoutes.length === 0) return null;
+  const sub = new Hono();
+  for (const apiRoute of apiRoutes) {
+    for (const [method, handler] of Object.entries(apiRoute.handlers)) {
+      if (typeof handler !== "function") continue;
+      sub.on(method, apiRoute.honoPath, (c) => handler(c));
+    }
+  }
+  sub.notFound((c) => c.text("", 404, { [API_SENTINEL]: "1" }));
+  return sub;
+}
+
 let defaultRegisteredRoutes: readonly CompiledRoute[] | null = null;
+let defaultRegisteredApiApp: Hono<any> | null = null;
 let defaultClientRevivalUrl: string | null = null;
 
 /** @internal Auto-populated by `@fierst/c7t/vite` from `virtual:c7t/routes` when `routes` is omitted in `createServer()`. */
@@ -538,8 +606,13 @@ export function _setDefaultRoutes(
 ): void {
   if (!routes) {
     defaultRegisteredRoutes = null;
+    defaultRegisteredApiApp = null;
+  } else if (isCompiledRouteArray(routes)) {
+    defaultRegisteredRoutes = routes;
+    defaultRegisteredApiApp = null;
   } else {
-    defaultRegisteredRoutes = isCompiledRouteArray(routes) ? routes : buildRoutes(routes);
+    defaultRegisteredRoutes = buildRoutes(routes);
+    defaultRegisteredApiApp = buildHonoApiSubApp(buildApiRoutes(routes));
   }
   if (clientRevivalUrl !== undefined) {
     defaultClientRevivalUrl = clientRevivalUrl;
@@ -565,10 +638,15 @@ export function createServer(options: CreateServerOptions = {}): Hono<any> {
       : buildRoutes(options.routes)
     : null;
 
-  // 1. Wrap every request in AsyncLocalStorage so `req`, `cookies`, & `head()` work in middleware, SSR, & RPCs
+  const explicitApiApp: Hono<any> | null =
+    options.routes && !isCompiledRouteArray(options.routes)
+      ? buildHonoApiSubApp(buildApiRoutes(options.routes))
+      : null;
+
+  // 1. Wrap every request in AsyncLocalStorage so `req`, `cookies`, `createSession()`, & `head()` work everywhere
   app.use("*", (c, next) => runWithRequestContext(c, () => next()));
 
-  // 2. Apply user middleware identically across SSR routes and `/_c7t/rpc/*`
+  // 2. Apply user middleware identically across SSR routes, file-system API routes, and `/_c7t/rpc/*`
   if (options.middleware) {
     const list = Array.isArray(options.middleware) ? options.middleware : [options.middleware];
     for (const mw of list) {
@@ -585,7 +663,36 @@ export function createServer(options: CreateServerOptions = {}): Hono<any> {
   // 4. Allow user escape-hatch routes (Stripe webhooks, custom APIs, health checks)
   options.configure?.(app);
 
-  // 5. Mount Nested SSR Route Handler (supports both explicit `options.routes` and Vite auto-discovered routes)
+  // 5. Dispatch File-System HTTP Endpoints (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS`)
+  app.all("*", async (c, next) => {
+    const apiApp = explicitRoutes !== null ? explicitApiApp : defaultRegisteredApiApp;
+    if (!apiApp) return next();
+    const res = await runWithRequestContext(c, () => apiApp.fetch(c.req.raw, c.env));
+    if (res.headers.get(API_SENTINEL) === "1") {
+      return next();
+    }
+    // Forward any cookies/headers attached via `cookies.set()` / `session.set()` on the outer Hono context
+    if (c.res) {
+      const mergedHeaders = new Headers(res.headers);
+      c.res.headers.forEach((val, key) => {
+        if (key.toLowerCase() === "set-cookie") return;
+        if (!mergedHeaders.has(key)) mergedHeaders.set(key, val);
+      });
+      const setCookies =
+        typeof c.res.headers.getSetCookie === "function" ? c.res.headers.getSetCookie() : [];
+      for (const sc of setCookies) {
+        mergedHeaders.append("Set-Cookie", sc);
+      }
+      return new Response(res.body, {
+        status: res.status,
+        statusText: res.statusText,
+        headers: mergedHeaders,
+      });
+    }
+    return res;
+  });
+
+  // 6. Mount Nested SSR Route Handler (supports both explicit `options.routes` and Vite auto-discovered routes)
   app.get("*", async (c) => {
     const compiledRoutes = explicitRoutes ?? defaultRegisteredRoutes ?? [];
     if (compiledRoutes.length === 0) {
@@ -611,17 +718,21 @@ export function createServer(options: CreateServerOptions = {}): Hono<any> {
       : DEFAULT_DEV_MANIFEST;
 
     const baseHead = options.document?.head ?? "";
-    const extraClientScript = options.document?.clientEntryUrl
-      ? `<script type="module" src="${options.document.clientEntryUrl}"></script>`
-      : "";
+    const extraClientScript =
+      match.csr !== false && options.document?.clientEntryUrl
+        ? `<script type="module" src="${options.document.clientEntryUrl}"></script>`
+        : "";
+
+    const resolvedRevive = match.csr === false ? false : (options.document?.revive ?? true);
 
     const docOpts: DocumentOptions = {
       ...options.document,
+      revive: resolvedRevive,
       head: baseHead + extraClientScript,
       manifest: options.manifest ?? options.document?.manifest ?? devManifest,
       receipts,
     };
-    if (options.document?.clientEntryUrl) {
+    if (match.csr !== false && options.document?.clientEntryUrl) {
       docOpts.revive = true;
     }
 
@@ -643,7 +754,7 @@ export function createServer(options: CreateServerOptions = {}): Hono<any> {
           c,
           () =>
             renderToStringAsync(rootView, {
-              revive: docOpts.revive ?? true,
+              revive: docOpts.revive !== false,
               manifest: docOpts.manifest,
               base: docOpts.base,
               receipts,

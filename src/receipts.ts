@@ -1,6 +1,11 @@
 // @fierst/c7t — Hierarchical State Receipts ($ref Deduplication, Request Memoization, & 0-Tick Revival)
 
-import { _setReceiptResolver, type ClaimReceipt, type RecordedStepResult } from "@fierst/blokd";
+import {
+  _setReceiptResolver,
+  _setStepCacheResolver,
+  type ClaimReceipt,
+  type RecordedStepResult,
+} from "@fierst/blokd";
 import type { ReceiptCollector } from "@fierst/blokd/ssr";
 
 export interface EncodedReceiptStore {
@@ -273,4 +278,52 @@ export function installReceiptResolver(
   const resolver = createReceiptDecoder(getStore);
   _setReceiptResolver(resolver);
   return () => _setReceiptResolver(null);
+}
+
+/**
+ * Decode all recorded steps inside a static `__c7t.json` sidecar store and activate
+ * synchronous 0-tick step resolution while `fn()` mounts a prerendered SSG route on the client.
+ */
+export function runWithStaticReceiptSidecar<R>(
+  store: EncodedReceiptStore | null | undefined,
+  fn: () => R,
+): R {
+  if (!store || !store.r || Object.keys(store.r).length === 0) {
+    return fn();
+  }
+  const clone: EncodedReceiptStore = { p: store.p, r: { ...store.r } };
+  const decoder = createReceiptDecoder(() => clone);
+  const queuesByStepId = new Map<string, RecordedStepResult[]>();
+
+  for (const rid of Object.keys(clone.r)) {
+    const fakeEl = {
+      getAttribute: (attr: string) => (attr === "data-blokd-rid" ? rid : null),
+    } as unknown as Element;
+    const decoded = decoder(fakeEl);
+    if (!decoded) continue;
+    for (const step of decoded.steps) {
+      let q = queuesByStepId.get(step.id);
+      if (!q) {
+        q = [];
+        queuesByStepId.set(step.id, q);
+      }
+      q.push(step);
+    }
+  }
+
+  _setStepCacheResolver((id) => {
+    const q = queuesByStepId.get(id);
+    if (!q || q.length === 0) return undefined;
+    const step = q.shift()!;
+    if ("error" in step && step.error !== undefined) {
+      return { hit: true, error: step.error };
+    }
+    return { hit: true, value: step.value };
+  });
+
+  try {
+    return fn();
+  } finally {
+    _setStepCacheResolver(null);
+  }
 }

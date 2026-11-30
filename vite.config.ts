@@ -94,6 +94,9 @@ export default defineConfig({
       "@fierst/c7t/client": resolve(rootDir, "src/client.ts"),
       "@fierst/c7t/router": resolve(rootDir, "src/router.ts"),
       "@fierst/c7t/server": resolve(rootDir, "src/server.ts"),
+      "@fierst/c7t/ssg": resolve(rootDir, "src/ssg.ts"),
+      "@fierst/c7t/node": resolve(rootDir, "src/adapters/node.ts"),
+      "@fierst/c7t/cloudflare": resolve(rootDir, "src/adapters/cloudflare.ts"),
       "@fierst/c7t/vite": resolve(rootDir, "src/vite.ts"),
       "@fierst/c7t": resolve(rootDir, "src/index.ts"),
       "@fierst/blokd/jsx-runtime": resolve(blokdDir, "src/jsx-runtime.ts"),
@@ -107,7 +110,16 @@ export default defineConfig({
   },
 
   pack: {
-    entry: ["src/index.ts", "src/client.ts", "src/router.ts", "src/server.ts", "src/vite.ts"],
+    entry: [
+      "src/index.ts",
+      "src/client.ts",
+      "src/router.ts",
+      "src/server.ts",
+      "src/ssg.ts",
+      "src/adapters/node.ts",
+      "src/adapters/cloudflare.ts",
+      "src/vite.ts",
+    ],
     format: ["esm"],
     dts: true,
     clean: true,
@@ -140,7 +152,7 @@ export default defineConfig({
   },
 
   lint: {
-    ignorePatterns: ["dist/**"],
+    ignorePatterns: ["dist/**", "template/**"],
     options: {
       typeAware: true,
       typeCheck: true,
@@ -148,6 +160,6 @@ export default defineConfig({
   },
 
   fmt: {
-    ignorePatterns: ["dist/**"],
+    ignorePatterns: ["dist/**", "template/**"],
   },
 });
