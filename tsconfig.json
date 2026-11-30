@@ -1,0 +1,25 @@
+{
+  "compilerOptions": {
+    "target": "ES2023",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "jsx": "react-jsx",
+    "jsxImportSource": "@fierst/blokd",
+    "strict": true,
+    "noEmit": true,
+    "erasableSyntaxOnly": true,
+    "allowImportingTsExtensions": true,
+    "verbatimModuleSyntax": true,
+    "skipLibCheck": true,
+    "types": ["node"],
+    "paths": {
+      "@fierst/c7t": ["./src/index.ts"],
+      "@fierst/c7t/client": ["./src/client.ts"],
+      "@fierst/c7t/router": ["./src/router.ts"],
+      "@fierst/c7t/server": ["./src/server.ts"],
+      "@fierst/c7t/vite": ["./src/vite.ts"]
+    }
+  },
+  "include": ["src", "example", "tests", "vite.config.ts"]
+}

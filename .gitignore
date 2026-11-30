@@ -1,0 +1,7 @@
+node_modules
+dist
+.c7t
+.vitest
+test-results
+*.tgz
+*.log

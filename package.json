@@ -1,0 +1,57 @@
+{
+  "name": "@fierst/c7t",
+  "version": "0.1.0",
+  "private": true,
+  "description": "c7t (Construct) — Full-stack generator meta-framework built on @fierst/blokd, Hono, and Vite+ with deterministic State Receipts, dual-protocol server() callables, and bidirectional NDJSON streaming.",
+  "license": "MIT",
+  "author": "Fierst LLC <hello@fierst.dev>",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.mts",
+      "import": "./dist/index.mjs"
+    },
+    "./client": {
+      "types": "./dist/client.d.mts",
+      "import": "./dist/client.mjs"
+    },
+    "./router": {
+      "types": "./dist/router.d.mts",
+      "import": "./dist/router.mjs"
+    },
+    "./server": {
+      "types": "./dist/server.d.mts",
+      "import": "./dist/server.mjs"
+    },
+    "./vite": {
+      "types": "./dist/vite.d.mts",
+      "import": "./dist/vite.mjs"
+    }
+  },
+  "scripts": {
+    "pack": "vp pack",
+    "test": "vp test",
+    "test:node": "vp test --project=node",
+    "test:browser": "vp test --project=browser",
+    "check": "vp check",
+    "lint": "vp lint",
+    "fmt": "vp fmt"
+  },
+  "dependencies": {
+    "@fierst/blokd": "file:../blokd",
+    "hono": "^4.7.0",
+    "oxc-parser": "0.159.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.9",
+    "@vitest/browser-playwright": "5.1.1",
+    "playwright": "^1.50.0",
+    "typescript": "^6.0.3",
+    "valibot": "^1.0.0",
+    "vite-plus": "^1.0.0"
+  },
+  "engines": {
+    "node": ">=20.19.0"
+  }
+}
