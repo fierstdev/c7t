@@ -9,7 +9,7 @@ const blokdDir = resolve(rootDir, "../blokd");
 
 export default defineConfig({
   plugins: [
-    c7t(),
+    c7t({ routesDir: "example/routes" }),
     {
       name: "c7t:example-test-bridge",
       configureServer(viteServer) {

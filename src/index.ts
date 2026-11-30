@@ -1,5 +1,6 @@
 // @fierst/c7t ("Construct") — Isomorphic Core Entry Point
 
+import { head, type HeadConfig } from "./head.ts";
 import {
   HttpStatusError,
   RedirectSignal,
@@ -54,6 +55,7 @@ export {
 
 export {
   all,
+  head,
   redirect,
   notFound,
   unauthorized,
@@ -70,6 +72,7 @@ export {
   matchNestedRoutes,
   buildMatchedRouteView,
   installClientRouter,
+  type HeadConfig,
   type ServerCall,
   type InferCallValue,
   type StandardSchemaV1,

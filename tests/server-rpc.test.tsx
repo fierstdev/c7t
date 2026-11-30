@@ -21,6 +21,8 @@ describe("@fierst/c7t Hono Server, SSR Receipts, Validation, Security & Streamin
     const overviewRes = await app.request("http://localhost/");
     expect(overviewRes.status).toBe(200);
     const overviewHtml = await overviewRes.text();
+    expect(overviewHtml).toContain("<title>Construct Workspace</title>");
+    expect(overviewHtml).toContain('<meta name="theme-color" content="#0f172a" />');
     expect(overviewHtml).toContain("Projects Overview");
     expect(overviewHtml).toContain("Signed in as");
     expect(overviewHtml).toContain("Ada Lovelace");
@@ -31,6 +33,10 @@ describe("@fierst/c7t Hono Server, SSR Receipts, Validation, Security & Streamin
     const projectRes = await app.request("http://localhost/projects/alpha");
     expect(projectRes.status).toBe(200);
     const projectHtml = await projectRes.text();
+    // Child route `head()` overrides `<title>` while inheriting parent layout `theme-color` `<meta>`!
+    expect(projectHtml).toContain("<title>Project: alpha · Construct</title>");
+    expect(projectHtml).toContain('<meta name="theme-color" content="#0f172a" />');
+    expect(projectHtml).toContain('<meta name="description" content="Manage 2 tasks in alpha." />');
     expect(projectHtml).toContain("Project:");
     expect(projectHtml).toContain("alpha");
     expect(projectHtml).toContain("Design State Receipts");
@@ -99,7 +105,16 @@ describe("@fierst/c7t Hono Server, SSR Receipts, Validation, Security & Streamin
     });
     const stub = createRpcStub<[{ projectId: string; title: string }], unknown>(createRpcId);
 
-    await expect(stub({ projectId: "alpha", title: "x" })).rejects.toThrow(ValidationError);
+    let caughtValidation: ValidationError | null = null;
+    try {
+      await stub({ projectId: "alpha", title: "x" });
+    } catch (err) {
+      if (err instanceof ValidationError) caughtValidation = err;
+    }
+    expect(caughtValidation).toBeInstanceOf(ValidationError);
+    expect(caughtValidation!.fields).toEqual({
+      title: "Title must be at least 2 characters",
+    });
 
     // 4. Valid same-origin RPC succeeds and reads req.user from middleware!
     const created = (await stub({ projectId: "alpha", title: "Test RPC task" })) as {

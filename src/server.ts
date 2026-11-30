@@ -12,6 +12,12 @@ import {
 } from "@fierst/blokd/ssr";
 import { _comp, type ComponentFn, type View } from "@fierst/blokd";
 import {
+  _setServerHeadHook,
+  applyHeadToState,
+  renderCollectedHeadTags,
+  type CollectedHeadState,
+} from "./head.ts";
+import {
   HttpStatusError,
   RedirectSignal,
   ValidationError,
@@ -60,9 +66,19 @@ export interface C7tRequest extends RequestContext {
 interface AlsStore {
   c: HonoContext;
   signal: AbortSignal;
+  headState: CollectedHeadState;
+  onHeadUpdate?: () => void;
 }
 
 const requestAls = new AsyncLocalStorage<AlsStore>();
+
+_setServerHeadHook((config) => {
+  const store = requestAls.getStore();
+  if (!store) return false;
+  applyHeadToState(store.headState, config);
+  store.onHeadUpdate?.();
+  return true;
+});
 
 function requireStore(caller: string): AlsStore {
   const store = requestAls.getStore();
@@ -72,8 +88,20 @@ function requireStore(caller: string): AlsStore {
   return store;
 }
 
-export function runWithRequestContext<R>(c: HonoContext, fn: () => R, signal?: AbortSignal): R {
-  return requestAls.run({ c, signal: signal ?? c.req.raw.signal }, fn);
+export function runWithRequestContext<R>(
+  c: HonoContext,
+  fn: () => R,
+  signal?: AbortSignal,
+  onHeadUpdate?: () => void,
+): R {
+  const existing = requestAls.getStore();
+  const store: AlsStore = {
+    c,
+    signal: signal ?? existing?.signal ?? c.req.raw.signal,
+    headState: existing?.headState ?? { meta: new Map() },
+    onHeadUpdate: onHeadUpdate ?? existing?.onHeadUpdate,
+  };
+  return requestAls.run(store, fn);
 }
 
 /**
@@ -500,18 +528,44 @@ const DEFAULT_DEV_MANIFEST: RevivalManifest = {
   "@fierst/c7t/router": "/@id/@fierst/c7t/router",
 };
 
+let defaultRegisteredRoutes: readonly CompiledRoute[] | null = null;
+let defaultClientRevivalUrl: string | null = null;
+
+/** @internal Auto-populated by `@fierst/c7t/vite` from `virtual:c7t/routes` when `routes` is omitted in `createServer()`. */
+export function _setDefaultRoutes(
+  routes: readonly RouteModuleEntry[] | readonly CompiledRoute[] | null,
+  clientRevivalUrl?: string | null,
+): void {
+  if (!routes) {
+    defaultRegisteredRoutes = null;
+  } else {
+    defaultRegisteredRoutes = isCompiledRouteArray(routes) ? routes : buildRoutes(routes);
+  }
+  if (clientRevivalUrl !== undefined) {
+    defaultClientRevivalUrl = clientRevivalUrl;
+  }
+}
+
+function escapeTitleHtml(str: string): string {
+  return str
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
 export function createServer(options: CreateServerOptions = {}): Hono<any> {
   const app = new Hono();
   const rpcBase = (options.rpcBase ?? "/_c7t/rpc").replace(/\/$/, "");
   const ssrMode = options.ssrMode ?? "stream";
 
-  const compiledRoutes: readonly CompiledRoute[] = options.routes
+  const explicitRoutes: readonly CompiledRoute[] | null = options.routes
     ? isCompiledRouteArray(options.routes)
       ? options.routes
       : buildRoutes(options.routes)
-    : [];
+    : null;
 
-  // 1. Wrap every request in AsyncLocalStorage so `req` & `cookies` work in middleware, SSR, & RPCs
+  // 1. Wrap every request in AsyncLocalStorage so `req`, `cookies`, & `head()` work in middleware, SSR, & RPCs
   app.use("*", (c, next) => runWithRequestContext(c, () => next()));
 
   // 2. Apply user middleware identically across SSR routes and `/_c7t/rpc/*`
@@ -531,101 +585,82 @@ export function createServer(options: CreateServerOptions = {}): Hono<any> {
   // 4. Allow user escape-hatch routes (Stripe webhooks, custom APIs, health checks)
   options.configure?.(app);
 
-  // 5. Mount Nested SSR Route Handler
-  if (compiledRoutes.length > 0) {
-    app.get("*", async (c) => {
-      const match = matchNestedRoutes(compiledRoutes, c.req.url);
-      if (!match) {
-        if (options.notFoundComponent) {
-          const parsed = new URL(c.req.url, "http://c7t.local");
-          const html = await renderToStringAsync(
-            _comp(options.notFoundComponent, { pathname: parsed.pathname }),
-            { revive: false },
-          );
-          return c.html(html, 404);
-        }
-        return c.text("Not Found", 404);
+  // 5. Mount Nested SSR Route Handler (supports both explicit `options.routes` and Vite auto-discovered routes)
+  app.get("*", async (c) => {
+    const compiledRoutes = explicitRoutes ?? defaultRegisteredRoutes ?? [];
+    if (compiledRoutes.length === 0) {
+      return c.text("Not Found", 404);
+    }
+
+    const match = matchNestedRoutes(compiledRoutes, c.req.url);
+    if (!match) {
+      if (options.notFoundComponent) {
+        const parsed = new URL(c.req.url, "http://c7t.local");
+        const html = await renderToStringAsync(
+          _comp(options.notFoundComponent, { pathname: parsed.pathname }),
+          { revive: false },
+        );
+        return c.html(html, 404);
       }
+      return c.text("Not Found", 404);
+    }
 
-      const receipts = createReceiptCollector();
-      const docOpts: DocumentOptions = {
-        ...options.document,
-        manifest: options.manifest ?? options.document?.manifest ?? DEFAULT_DEV_MANIFEST,
-        receipts,
-      };
-      if (options.document?.clientEntryUrl) {
-        const extraModule = `<script type="module" src="${options.document.clientEntryUrl}"></script>`;
-        docOpts.head = (docOpts.head ?? "") + extraModule;
-        docOpts.revive = true;
+    const receipts = createReceiptCollector();
+    const devManifest: RevivalManifest = defaultClientRevivalUrl
+      ? { ...DEFAULT_DEV_MANIFEST, "@fierst/blokd/revive": defaultClientRevivalUrl }
+      : DEFAULT_DEV_MANIFEST;
+
+    const baseHead = options.document?.head ?? "";
+    const extraClientScript = options.document?.clientEntryUrl
+      ? `<script type="module" src="${options.document.clientEntryUrl}"></script>`
+      : "";
+
+    const docOpts: DocumentOptions = {
+      ...options.document,
+      head: baseHead + extraClientScript,
+      manifest: options.manifest ?? options.document?.manifest ?? devManifest,
+      receipts,
+    };
+    if (options.document?.clientEntryUrl) {
+      docOpts.revive = true;
+    }
+
+    const syncCollectedHead = () => {
+      const store = requestAls.getStore();
+      if (!store) return;
+      if (store.headState.title !== undefined) {
+        docOpts.title = store.headState.title;
       }
+      const renderedMeta = renderCollectedHeadTags(store.headState);
+      docOpts.head = baseHead + renderedMeta + extraClientScript;
+    };
 
-      const rootView: View = buildMatchedRouteView(match);
+    const rootView: View = buildMatchedRouteView(match);
 
-      if (ssrMode === "string") {
-        try {
-          const bodyHtml = await runWithRequestContext(c, () =>
+    if (ssrMode === "string") {
+      try {
+        const bodyHtml = await runWithRequestContext(
+          c,
+          () =>
             renderToStringAsync(rootView, {
               revive: docOpts.revive ?? true,
               manifest: docOpts.manifest,
               base: docOpts.base,
               receipts,
             }),
-          );
-          const receiptScript = receipts.emitInitialScript?.(docOpts.nonce) ?? "";
-          const title = docOpts.title ?? "c7t";
-          const lang = docOpts.lang ?? "en";
-          const fullHtml =
-            `<!doctype html><html lang="${lang}"><head><meta charset="utf-8" />` +
-            `<meta name="viewport" content="width=device-width, initial-scale=1" />` +
-            `<title>${title}</title>${docOpts.head ?? ""}</head>` +
-            `<body><div id="app">${bodyHtml}</div>${receiptScript}</body></html>`;
-          return c.html(fullHtml, 200);
-        } catch (err) {
-          if (err instanceof RedirectSignal) {
-            return c.redirect(err.location, err.status);
-          }
-          if (err instanceof HttpStatusError) {
-            return c.text(err.message, err.status as 404);
-          }
-          throw err;
-        }
-      }
-
-      // Streaming SSR mode: pull first chunk before returning HTTP 200 so pre-shell `redirect()` / `notFound()`
-      // produce genuine HTTP 302 / 404 status codes!
-      try {
-        const stream = runWithRequestContext(c, () => renderToStream(rootView, docOpts));
-        const reader = stream.getReader();
-        const firstChunk = await reader.read();
-        const passthrough = new ReadableStream<Uint8Array>({
-          async start(controller) {
-            if (!firstChunk.done && firstChunk.value) {
-              controller.enqueue(firstChunk.value);
-            }
-            if (firstChunk.done) {
-              controller.close();
-              return;
-            }
-            try {
-              while (true) {
-                const next = await reader.read();
-                if (next.done) {
-                  controller.close();
-                  break;
-                }
-                if (next.value) controller.enqueue(next.value);
-              }
-            } catch (streamErr) {
-              controller.error(streamErr);
-            }
-          },
-          cancel() {
-            void reader.cancel();
-          },
-        });
-
-        c.header("Content-Type", "text/html; charset=utf-8");
-        return c.body(passthrough, 200);
+          undefined,
+          syncCollectedHead,
+        );
+        syncCollectedHead();
+        const receiptScript = receipts.emitInitialScript?.(docOpts.nonce) ?? "";
+        const title = escapeTitleHtml(docOpts.title ?? "c7t");
+        const lang = docOpts.lang ?? "en";
+        const fullHtml =
+          `<!doctype html><html lang="${lang}"><head><meta charset="utf-8" />` +
+          `<meta name="viewport" content="width=device-width, initial-scale=1" />` +
+          `<title>${title}</title>${docOpts.head ?? ""}</head>` +
+          `<body><div id="app">${bodyHtml}</div>${receiptScript}</body></html>`;
+        return c.html(fullHtml, 200);
       } catch (err) {
         if (err instanceof RedirectSignal) {
           return c.redirect(err.location, err.status);
@@ -635,8 +670,58 @@ export function createServer(options: CreateServerOptions = {}): Hono<any> {
         }
         throw err;
       }
-    });
-  }
+    }
+
+    // Streaming SSR mode: pull first chunk before returning HTTP 200 so pre-shell `redirect()` / `notFound()`
+    // produce genuine HTTP 302 / 404 status codes and inline `head()` tags flush inside `<head>`!
+    try {
+      const stream = runWithRequestContext(
+        c,
+        () => renderToStream(rootView, docOpts),
+        undefined,
+        syncCollectedHead,
+      );
+      const reader = stream.getReader();
+      const firstChunk = await reader.read();
+      const passthrough = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          if (!firstChunk.done && firstChunk.value) {
+            controller.enqueue(firstChunk.value);
+          }
+          if (firstChunk.done) {
+            controller.close();
+            return;
+          }
+          try {
+            while (true) {
+              const next = await reader.read();
+              if (next.done) {
+                controller.close();
+                break;
+              }
+              if (next.value) controller.enqueue(next.value);
+            }
+          } catch (streamErr) {
+            controller.error(streamErr);
+          }
+        },
+        cancel() {
+          void reader.cancel();
+        },
+      });
+
+      c.header("Content-Type", "text/html; charset=utf-8");
+      return c.body(passthrough, 200);
+    } catch (err) {
+      if (err instanceof RedirectSignal) {
+        return c.redirect(err.location, err.status);
+      }
+      if (err instanceof HttpStatusError) {
+        return c.text(err.message, err.status as 404);
+      }
+      throw err;
+    }
+  });
 
   return app;
 }

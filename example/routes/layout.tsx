@@ -1,10 +1,15 @@
-import { provide, signal, type View } from "@fierst/c7t";
+import { head, provide, signal, type View } from "@fierst/c7t";
 import { AuthContext } from "../context/auth.ts";
 import { getCurrentUser, logoutSession } from "../server/tasks.server.ts";
 
 export default function* RootLayout(props: { children?: View }) {
   const user = signal(yield* getCurrentUser());
   let sidebarOpen = true;
+
+  head({
+    title: "Construct Workspace",
+    meta: { "theme-color": "#0f172a" },
+  });
 
   provide(AuthContext, {
     user,
@@ -14,7 +19,7 @@ export default function* RootLayout(props: { children?: View }) {
     },
   });
 
-  return (nextProps: { children?: View }) => (
+  return () => (
     <div class="app-shell">
       <header class="top-bar">
         <button type="button" class="toggle-sidebar" onClick={() => (sidebarOpen = !sidebarOpen)}>
@@ -43,7 +48,7 @@ export default function* RootLayout(props: { children?: View }) {
             <a href="/projects/beta">Beta Project</a>
           </nav>
         )}
-        <main class="content">{nextProps.children ?? props.children}</main>
+        <main class="content">{props.children}</main>
       </div>
     </div>
   );

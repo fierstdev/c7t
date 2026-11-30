@@ -1,4 +1,4 @@
-import { ValidationError, type RouteProps } from "@fierst/c7t";
+import { ValidationError, head, type RouteProps } from "@fierst/c7t";
 import { TaskBadge } from "../../components/TaskBadge.tsx";
 import { createTask, getTasks, importTasksFromCsv, toggleTask } from "../../server/tasks.server.ts";
 
@@ -6,7 +6,13 @@ export default function* ProjectPage({ params }: RouteProps<"/projects/[id]">) {
   let tasks = yield* getTasks(params.id);
   let draft = "";
   let error = "";
+  let fieldErrors: Record<string, string> = {};
   let importProgress = -1;
+
+  head({
+    title: `Project: ${params.id} · Construct`,
+    description: `Manage ${tasks.length} tasks in ${params.id}.`,
+  });
 
   async function handleAdd(e: SubmitEvent) {
     e.preventDefault();
@@ -21,6 +27,7 @@ export default function* ProjectPage({ params }: RouteProps<"/projects/[id]">) {
     ];
     draft = "";
     error = "";
+    fieldErrors = {};
 
     try {
       const saved = await createTask({ projectId: params.id, title: rawTitle });
@@ -28,7 +35,12 @@ export default function* ProjectPage({ params }: RouteProps<"/projects/[id]">) {
     } catch (err) {
       tasks = prev;
       draft = rawTitle;
-      error = err instanceof ValidationError ? err.message : "Could not save task.";
+      if (err instanceof ValidationError) {
+        fieldErrors = err.fields;
+        error = fieldErrors.title ?? err.message;
+      } else {
+        error = "Could not save task.";
+      }
     }
   }
 

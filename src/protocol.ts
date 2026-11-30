@@ -124,14 +124,42 @@ export function forbidden(message = "Forbidden"): HttpStatusError {
   return new HttpStatusError(403, message, undefined, false);
 }
 
+function formatIssuePath(path: StandardSchemaV1.Issue["path"]): string {
+  if (!path || path.length === 0) return "_root";
+  return path
+    .map((seg) =>
+      seg !== null && typeof seg === "object" && "key" in seg ? String(seg.key) : String(seg),
+    )
+    .join(".");
+}
+
 export class ValidationError extends Error {
   readonly status = 400;
   readonly issues: readonly StandardSchemaV1.Issue[];
+  #fields?: Record<string, string>;
 
   constructor(issues: readonly StandardSchemaV1.Issue[], message?: string) {
     super(message ?? issues.map((i) => i.message).join("; ") ?? "Validation failed");
     this.name = "ValidationError";
     this.issues = issues;
+  }
+
+  /**
+   * Flat map of field dot-paths to their first validation message
+   * (e.g. `{ title: "Title must be at least 2 characters" }`, or `_root` for top-level issues).
+   */
+  get fields(): Record<string, string> {
+    if (!this.#fields) {
+      const map: Record<string, string> = {};
+      for (const issue of this.issues) {
+        const key = formatIssuePath(issue.path);
+        if (!(key in map)) {
+          map[key] = issue.message;
+        }
+      }
+      this.#fields = map;
+    }
+    return this.#fields;
   }
 }
 

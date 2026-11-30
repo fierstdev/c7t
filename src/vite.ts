@@ -530,10 +530,55 @@ function scanRouteFiles(absRoutesDir: string): string[] {
   return results;
 }
 
+function importsCreateServerFromC7t(code: string, cleanId: string): boolean {
+  if (!code.includes("createServer") || !code.includes("@fierst/c7t/server")) return false;
+  try {
+    const program = parseProgram(code, cleanId);
+    for (const stmt of program.body) {
+      if (
+        stmt.type === "ImportDeclaration" &&
+        stmt.importKind !== "type" &&
+        stmt.source.value === "@fierst/c7t/server"
+      ) {
+        for (const spec of stmt.specifiers) {
+          if (
+            spec.type === "ImportSpecifier" &&
+            spec.importKind !== "type" &&
+            spec.imported.type === "Identifier" &&
+            spec.imported.name === "createServer"
+          ) {
+            return true;
+          }
+        }
+      }
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+function shouldBypassDevSsr(urlPath: string): boolean {
+  if (
+    urlPath.startsWith("/@") ||
+    urlPath.startsWith("/__vitest") ||
+    urlPath.startsWith("/node_modules/")
+  ) {
+    return true;
+  }
+  const clean = urlPath.split("?")[0];
+  return /\.(js|mjs|ts|tsx|jsx|css|json|map|svg|png|jpg|jpeg|gif|webp|ico|woff|woff2)$/.test(clean);
+}
+
 export function c7t(options: C7tPluginOptions = {}): any[] {
   const routesDirRel = options.routesDir ?? "src/routes";
   const virtualRoutesId = "virtual:c7t/routes";
   const resolvedVirtualRoutesId = "\0" + virtualRoutesId;
+  const virtualClientEntryId = "virtual:c7t/client-entry";
+  const resolvedVirtualClientEntryId = "\0" + virtualClientEntryId;
+  const virtualDefaultServerId = "virtual:c7t/default-server";
+  const resolvedVirtualDefaultServerId = "\0" + virtualDefaultServerId;
+  const devClientRevivalUrl = `/@id/__x00__${virtualClientEntryId}`;
 
   let rootDir = "";
   let isBuild = false;
@@ -547,6 +592,20 @@ export function c7t(options: C7tPluginOptions = {}): any[] {
     return norm;
   }
 
+  function resolveServerEntryPath(): string | null {
+    if (options.serverEntry) return options.serverEntry;
+    const base = rootDir || process.cwd();
+    for (const candidate of ["src/server.ts", "src/server.tsx", "src/app.ts"]) {
+      if (existsSync(join(base, candidate))) {
+        return "/" + candidate;
+      }
+    }
+    if (existsSync(join(base, routesDirRel))) {
+      return virtualDefaultServerId;
+    }
+    return null;
+  }
+
   const c7tCompilerPlugin = {
     name: "c7t:compiler",
     enforce: "pre" as const,
@@ -556,8 +615,27 @@ export function c7t(options: C7tPluginOptions = {}): any[] {
     },
     resolveId(id: string) {
       if (id === virtualRoutesId) return resolvedVirtualRoutesId;
+      if (id === virtualClientEntryId) return resolvedVirtualClientEntryId;
+      if (id === virtualDefaultServerId) return resolvedVirtualDefaultServerId;
     },
     load(id: string) {
+      if (id === resolvedVirtualClientEntryId) {
+        return (
+          `import { routes } from ${JSON.stringify(virtualRoutesId)};\n` +
+          `import { installC7t } from '@fierst/c7t/client';\n` +
+          `export function installRevival(runtimeUrl) {\n` +
+          `  return installC7t({ runtimeUrl, routes });\n` +
+          `}\n`
+        );
+      }
+      if (id === resolvedVirtualDefaultServerId) {
+        return (
+          `import { routes } from ${JSON.stringify(virtualRoutesId)};\n` +
+          `import { _setDefaultRoutes, createServer } from '@fierst/c7t/server';\n` +
+          `_setDefaultRoutes(routes, ${JSON.stringify(devClientRevivalUrl)});\n` +
+          `export default createServer({ routes });\n`
+        );
+      }
       if (id !== resolvedVirtualRoutesId) return null;
       const absRoutes = join(rootDir || process.cwd(), routesDirRel);
       const files = scanRouteFiles(absRoutes);
@@ -585,20 +663,50 @@ export function c7t(options: C7tPluginOptions = {}): any[] {
       if (!/\.(tsx|ts|jsx|js|mts|mjs)$/.test(cleanId) || cleanId.endsWith(".d.ts")) return null;
 
       const ssr = Boolean(transformOpts?.ssr);
-      const result = compileC7tModule(code, {
+      let workingCode = code;
+      let autoWiredRoutes = false;
+
+      // Auto-wire discovered `src/routes/**` into user SSR server entries importing `createServer`
+      // (skipping test files that construct isolated programmatic servers)
+      const isTestFile = /\.(test|spec)\.(ts|tsx|js|jsx)$/.test(cleanId);
+      if (
+        ssr &&
+        !isTestFile &&
+        importsCreateServerFromC7t(workingCode, cleanId) &&
+        existsSync(join(rootDir || process.cwd(), routesDirRel))
+      ) {
+        const revivalTarget = isBuild ? undefined : devClientRevivalUrl;
+        workingCode =
+          `import { routes as __c7tAutoRoutes } from ${JSON.stringify(virtualRoutesId)};\n` +
+          `import { _setDefaultRoutes as __c7tSetDefaultRoutes } from '@fierst/c7t/server';\n` +
+          `__c7tSetDefaultRoutes(__c7tAutoRoutes, ${JSON.stringify(revivalTarget)});\n` +
+          workingCode;
+        autoWiredRoutes = true;
+      }
+
+      const result = compileC7tModule(workingCode, {
         moduleUrl: toRelUrl(cleanId),
         ssr,
         hashIds: options.hashIds ?? isBuild,
       });
-      if (!result) return null;
+      if (!result) {
+        return autoWiredRoutes ? { code: workingCode, map: null } : null;
+      }
       return { code: result.code, map: null };
     },
     configureServer(viteServer: any) {
-      if (!options.serverEntry) return;
+      if (!options.serverEntry && viteServer.config?.mode === "test") return;
       return () => {
         viteServer.middlewares.use(async (nodeReq: any, nodeRes: any, next: any) => {
+          const rawUrl: string = nodeReq.url || "/";
+          if (!rawUrl.startsWith("/_c7t/") && shouldBypassDevSsr(rawUrl)) {
+            return next();
+          }
+          const targetEntry = resolveServerEntryPath();
+          if (!targetEntry) return next();
+
           try {
-            const mod = await viteServer.ssrLoadModule(options.serverEntry!);
+            const mod = await viteServer.ssrLoadModule(targetEntry);
             const app = mod.default;
             if (!app || typeof app.fetch !== "function") return next();
 

@@ -1,16 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
-import { buildRoutes, navigate } from "@fierst/c7t";
+import { navigate } from "@fierst/c7t";
 import { installC7t, type InstallC7tOptions } from "@fierst/c7t/client";
+import { routes } from "virtual:c7t/routes";
 import type { EncodedReceiptStore } from "../../src/receipts.ts";
-import RootLayout from "../../example/routes/layout.tsx";
-import OverviewPage from "../../example/routes/index.tsx";
-import ProjectPage from "../../example/routes/projects/[id].tsx";
-
-const routes = buildRoutes([
-  { file: "layout.tsx", component: RootLayout },
-  { file: "index.tsx", component: OverviewPage },
-  { file: "projects/[id].tsx", component: ProjectPage },
-]);
 
 let appRoot: HTMLDivElement;
 let cleanupC7t: (() => void) | null = null;
@@ -148,10 +140,15 @@ describe("c7t Full-Stack End-to-End in Chromium (Real Node Hono + Real Browser)"
     await waitFor(() => appRoot.querySelector(".sidebar") === null);
     expect(toggleBtn.textContent?.trim()).toBe("Show Menu");
 
-    // Navigate to `/projects/beta`: RootLayout stays mounted (`sidebar` remains hidden!), child swaps to beta!
+    // Navigate to `/projects/beta`: RootLayout stays mounted (`sidebar` remains hidden!), child swaps to beta,
+    // and inline `head()` updates `document.title` + `<meta name="description">` automatically!
     await navigate("/projects/beta", { transition: false });
     await waitFor(
       () => appRoot.querySelector(".project-header h1")?.textContent === "Project: beta",
+    );
+    expect(document.title).toBe("Project: beta · Construct");
+    expect(document.head.querySelector('meta[name="description"]')?.getAttribute("content")).toBe(
+      "Manage 1 tasks in beta.",
     );
     expect(appRoot.querySelector(".sidebar")).toBeNull();
     expect(appRoot.querySelector(".task-list li")!.textContent).toContain("Write launch guide");
