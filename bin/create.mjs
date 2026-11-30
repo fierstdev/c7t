@@ -14,6 +14,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const pkgRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const selfPkg = JSON.parse(readFileSync(join(pkgRoot, "package.json"), "utf-8"));
 const VALID_DB_PRESETS = new Set(["sqlite", "postgres", "d1"]);
 
 function parseFlag(args, prefix) {
@@ -297,6 +298,12 @@ export function scaffoldProject(targetDir, options = {}) {
         .replace(/^-+|-+$/g, "") || "c7t-app";
     const pkg = JSON.parse(readFileSync(pkgJsonPath, "utf-8"));
     pkg.name = rawName;
+    if (pkg.dependencies?.["@fierst/c7t"]) {
+      pkg.dependencies["@fierst/c7t"] = `^${selfPkg.version}`;
+    }
+    if (pkg.dependencies?.["@fierst/blokd"] && selfPkg.dependencies?.["@fierst/blokd"]) {
+      pkg.dependencies["@fierst/blokd"] = selfPkg.dependencies["@fierst/blokd"];
+    }
     if (options.db) {
       writeDbFiles(absTarget, rawName, options.db, pkg);
     }
