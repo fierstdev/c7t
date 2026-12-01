@@ -2,6 +2,7 @@
 
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { buildRoutes, type RouteModuleEntry } from "../router.ts";
 import { prerenderApp, type PrerenderOptions, type PrerenderResult } from "../ssg.ts";
 
 export interface StaticAdapterOptions {
@@ -48,6 +49,25 @@ export async function buildStaticSite(
   const fallback = params.fallback ?? "404.html";
   const origin = (params.origin ?? "http://prerender.local").replace(/\/$/, "");
 
+  const compiledAll = buildRoutes(params.routes, { prerender: true });
+  for (const entry of params.routes) {
+    if (entry.prerender === false) {
+      throw new Error(
+        `[c7t static] Route "${entry.file}" sets \`prerender = false\`, which requires a live server adapter. Remove \`prerender = false\` or switch from \`staticAdapter()\` to a server adapter.`,
+      );
+    }
+    if (entry.handlers) {
+      const mutatingMethods = Object.entries(entry.handlers)
+        .filter(([m, fn]) => m !== "GET" && m !== "HEAD" && typeof fn === "function")
+        .map(([m]) => m);
+      if (mutatingMethods.length > 0) {
+        throw new Error(
+          `[c7t static] Route "${entry.file}" exports server HTTP handler(s) (${mutatingMethods.join(", ")}), which cannot run on static hosting.`,
+        );
+      }
+    }
+  }
+
   const result = await prerenderApp({
     app: params.app,
     routes: params.routes,
@@ -58,6 +78,21 @@ export async function buildStaticSite(
     onBrokenLink: params.onBrokenLink ?? "error",
     origin,
   });
+
+  const entryMap = new Map<string, RouteModuleEntry>(params.routes.map((r) => [r.file, r]));
+  for (const route of compiledAll) {
+    if (route.paramNames.length === 0) continue;
+    const matchedAny = result.pages.some((p) => route.regex.test(p));
+    if (!matchedAny) {
+      const rawFile = route.id.replace(/^page:/, "");
+      const sourceEntry = entryMap.get(rawFile) ?? entryMap.get(`${rawFile}.tsx`);
+      if (typeof sourceEntry?.prerender !== "function") {
+        throw new Error(
+          `[c7t static] Dynamic route "${route.id}" ("${route.pattern}") produced 0 prerendered pages. Export \`prerender = () => [...]\` or link to concrete paths.`,
+        );
+      }
+    }
+  }
 
   let fallbackFile: string | null = null;
   if (fallback) {

@@ -160,48 +160,83 @@ export function createStreamStub<TArgs extends unknown[], TYield, TReturn = void
         const decoder = new TextDecoder();
         let buffer = "";
 
+        async function* consumeFrameLine(
+          rawLine: string,
+        ): AsyncGenerator<TYield, TReturn | undefined, void> {
+          const line = rawLine.trim();
+          if (!line) return undefined;
+          let frame: StreamWireFrame<TYield, TReturn>;
+          try {
+            frame = JSON.parse(line) as StreamWireFrame<TYield, TReturn>;
+          } catch {
+            throw new Error("[c7t stream] Malformed NDJSON frame received from server stream");
+          }
+          if (frame.type === "yield") {
+            yieldedOnce = true;
+            yield frame.value;
+          } else if (frame.type === "return") {
+            if (yieldedOnce && !callerOwner?.signal.aborted) {
+              callerOwner?.schedule();
+            }
+            return frame.value;
+          } else if (frame.type === "error") {
+            if (frame.redirect) {
+              void navigate(frame.redirect.location);
+              throw new RedirectSignal(
+                frame.redirect.location,
+                frame.redirect.status as 301 | 302 | 303 | 307 | 308,
+              );
+            }
+            if (frame.name === "ValidationError" && frame.issues) {
+              throw new ValidationError(frame.issues, frame.message);
+            }
+            if (frame.status !== undefined) {
+              throw new HttpStatusError(frame.status, frame.message);
+            }
+            const err = new Error(frame.message);
+            err.name = frame.name || "StreamError";
+            throw err;
+          }
+          return undefined;
+        }
+
         try {
           while (true) {
             if (yieldedOnce && !callerOwner?.signal.aborted) {
               callerOwner?.schedule();
             }
             const { done, value } = await reader.read();
-            if (done) break;
+            if (done) {
+              buffer += decoder.decode();
+              break;
+            }
             buffer += decoder.decode(value, { stream: true });
 
             let newlineIdx: number;
             while ((newlineIdx = buffer.indexOf("\n")) !== -1) {
-              const line = buffer.slice(0, newlineIdx).trim();
+              const rawLine = buffer.slice(0, newlineIdx);
               buffer = buffer.slice(newlineIdx + 1);
-              if (!line) continue;
-
-              const frame = JSON.parse(line) as StreamWireFrame<TYield, TReturn>;
-              if (frame.type === "yield") {
-                yieldedOnce = true;
-                yield frame.value;
-              } else if (frame.type === "return") {
-                if (yieldedOnce && !callerOwner?.signal.aborted) {
-                  callerOwner?.schedule();
+              const lineGen = consumeFrameLine(rawLine);
+              while (true) {
+                const step = await lineGen.next();
+                if (step.done) {
+                  if (step.value !== undefined) return step.value;
+                  break;
                 }
-                return frame.value;
-              } else if (frame.type === "error") {
-                if (frame.redirect) {
-                  void navigate(frame.redirect.location);
-                  throw new RedirectSignal(
-                    frame.redirect.location,
-                    frame.redirect.status as 301 | 302 | 303 | 307 | 308,
-                  );
-                }
-                if (frame.name === "ValidationError" && frame.issues) {
-                  throw new ValidationError(frame.issues, frame.message);
-                }
-                if (frame.status !== undefined) {
-                  throw new HttpStatusError(frame.status, frame.message);
-                }
-                const err = new Error(frame.message);
-                err.name = frame.name || "StreamError";
-                throw err;
+                yield step.value;
               }
+            }
+          }
+
+          if (buffer.trim().length > 0) {
+            const lineGen = consumeFrameLine(buffer);
+            while (true) {
+              const step = await lineGen.next();
+              if (step.done) {
+                if (step.value !== undefined) return step.value;
+                break;
+              }
+              yield step.value;
             }
           }
         } finally {

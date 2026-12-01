@@ -150,7 +150,7 @@ export default defineConfig({
   },
 
   lint: {
-    ignorePatterns: ["dist/**", "template/**"],
+    ignorePatterns: ["dist/**", "template/**", "examples/**/dist/**", "examples/**/.vercel/**"],
     rules: {
       "require-yield": "off",
     },
@@ -161,6 +161,6 @@ export default defineConfig({
   },
 
   fmt: {
-    ignorePatterns: ["dist/**", "template/**"],
+    ignorePatterns: ["dist/**", "template/**", "examples/**/dist/**", "examples/**/.vercel/**"],
   },
 });

@@ -12,8 +12,8 @@ Safe to import in any `.tsx` or `.ts` module (SSR, SSG, and Browser):
 | -------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `server(fn)` / `server(Schema, fn)`                                                          | Wrap an `async (...args) => T` function into a dual-protocol `ServerCall<T>` (`yield*` + `await`), or wrap an `async function* (...args)` into an NDJSON streaming generator (`for await`). Optional first argument validates `args[0]` via Standard Schema v1 (Valibot, Zod, ArkType). |
 | `all([...calls])`                                                                            | Execute a tuple or array of `ServerCall` / `STEP` generators concurrently (`Promise.all` on SSR/client mount, 0-tick replay on revival) and return their typed tuple `[A, B, ...]`.                                                                                                     |
-| `head(config)`                                                                               | `{ title?, description?, canonical?, meta?: HeadMetaTag[] }`. Merges outer-to-inner into `<head>` on SSR and updates `document` head tags in-place on client navigation.                                                                                                                |
-| `searchParam(key, defaultValue, opts?)`                                                      | Returns a Blokd `Signal<T>` (`string \| number \| boolean`) synced with URL query parameter `key`. Works directly with `bind:value` and `bind:checked`. Options: `{ replace?: boolean }` (default `true`).                                                                              |
+| `head(config)`                                                                               | `{ title?, description?, canonical?, meta?: Record<string, string \| null \| undefined> \| HeadMetaTag[] }`. Merges outer-to-inner into `<head>` on SSR and updates `document` head tags uniquely in-place on client navigation.                                                        |
+| `searchParam(key, defaultValue, opts?)`                                                      | Returns a Blokd `Signal<T>` (`string \| number \| boolean`) synced with URL query parameter `key` and automatically cleaned up when its owning component unmounts. Options: `{ replace?: boolean }` (default `true`).                                                                   |
 | `defineEnv({ server, public, runtimeEnv? })`                                                 | Validate environment variables via Standard Schema v1 across Cloudflare `req.env`, `process.env`, and `import.meta.env`. Accessing a `server` key in the browser throws immediately.                                                                                                    |
 | `redirect(location, status?)`                                                                | Construct a `RedirectSignal` (`301 \| 302 \| 303 \| 307 \| 308`, default `302`). Throw inside SSR routes or `server()` handlers (`throw redirect("/login")`).                                                                                                                           |
 | `notFound(msg?)`, `unauthorized(msg?)`, `forbidden(msg?)`, `httpError(status, msg?, data?)`  | Construct an `HttpStatusError` (`404`, `401`, `403`, or custom HTTP status). `throw notFound()` on SSR renders `src/routes/404.tsx` with HTTP `404`.                                                                                                                                    |
@@ -47,7 +47,11 @@ Server-only module (importing runtime bindings outside `server(...)` in client c
 - `errorComponent?: ComponentFn<{ error: unknown; reset: () => void }>` — Overrides `src/routes/error.tsx`.
 - `styles?: readonly string[]` — Additional stylesheet hrefs injected into `<head>`.
 - `ssrMode?: "stream" | "string"` — Defaults to `"stream"`.
-- `rpcBase?: string` — Defaults to `"/_c7t/rpc"`.
+- `rpcBase?: string` — Defaults to `"/_c7t/rpc"` (accepts `POST` only; returns `405` on other methods).
+- `maxJsonBodyBytes?: number` / `maxMultipartBodyBytes?: number` — RPC body caps returning `413` (`1 MiB` / `10 MiB` defaults).
+- `maxReceiptBytes?: number` — Maximum State Receipt payload size (`2 MiB` default).
+- `rpcTimeoutMs?: number` — Optional per-RPC timeout returning `504`.
+- `csrf?: { requireOrigin?: boolean }` — Require a matching `Origin` header on all RPC requests.
 - `document?: Omit<DocumentOptions, "receipts"> & { clientEntryUrl?: string }` — Customize `lang`, `title`, `head`, `nonce` (CSP), `importmap`, or `revive` (`true | false | "auto"`).
 - `manifest?: RevivalManifest` — Explicit production asset manifest override.
 
@@ -66,14 +70,14 @@ Server-only module (importing runtime bindings outside `server(...)` in client c
 
 ## 4. Vite+ Compiler, Build Pipeline, & CLI (`@fierst/c7t/vite` & `c7t`)
 
-| Export / Command                                             | Description                                                                                                                                                                   |
-| ------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `c7t(options?)`                                              | Default & named Vite+ plugin (`routesDir`, `serverEntry`, `hashIds`, `adapter`, `prerender?: boolean \| "marked" \| "all"`, `csr?: "auto" \| "islands" \| boolean`, `blokd`). |
-| `buildApp(options?)`                                         | Programmatic 3-stage production builder (`{ root?, adapter?, prerender?, logLevel? }`) returning `BuildAppResult`.                                                            |
-| `compileC7tModule(code, opts)`                               | Low-level Oxc AST transform for `*.server.ts` and colocated `server()` / `prerender` stripping.                                                                               |
-| `c7t <dir> [--db=sqlite\|postgres\|d1]` / `c7t create <dir>` | Scaffold a new `c7t` starter project (with optional Drizzle + `drizzle-valibot` database setup).                                                                              |
-| `c7t build [--adapter=<t>] [--prerender=all\|marked\|false]` | Run Client -> SSR -> SSG + Adapter build pipeline.                                                                                                                            |
-| `c7t start [--port=3000]`                                    | Boot `dist/server/start.mjs` in production mode.                                                                                                                              |
+| Export / Command                                                         | Description                                                                                                                                                                   |
+| ------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `c7t(options?)`                                                          | Default & named Vite+ plugin (`routesDir`, `serverEntry`, `hashIds`, `adapter`, `prerender?: boolean \| "marked" \| "all"`, `csr?: "auto" \| "islands" \| boolean`, `blokd`). |
+| `buildApp(options?)`                                                     | Programmatic 3-stage production builder (`{ root?, adapter?, prerender?, logLevel? }`) returning `BuildAppResult`.                                                            |
+| `compileC7tModule(code, opts)`                                           | Low-level Oxc AST transform for `*.server.ts` and colocated `server()` / `prerender` stripping.                                                                               |
+| `c7t <dir> [--db=sqlite\|postgres\|d1] [--install]` / `c7t create <dir>` | Scaffold a new `c7t` starter project (with optional `--install` dependency install and Drizzle + `drizzle-valibot` database setup). Supports `--version` and `--help`.        |
+| `c7t build [--adapter=<t>] [--prerender=all\|marked\|false]`             | Run Client -> SSR -> SSG + Adapter build pipeline.                                                                                                                            |
+| `c7t start [--port=3000]`                                                | Boot `dist/server/start.mjs` in production mode.                                                                                                                              |
 
 ---
 

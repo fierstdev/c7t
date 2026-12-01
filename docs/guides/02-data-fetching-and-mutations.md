@@ -93,10 +93,11 @@ export default function* ProjectOverview(props: RouteProps<"/projects/[id]">) {
 }
 ```
 
-### Automatic Per-Request Memoization & `$ref` Deduplication
+### Automatic Per-Request Memoization, `$ref` Deduplication & Trust Model
 
 - **Request Memoization:** If both `layout.tsx` and `index.tsx` call `yield* getCurrentUser()` during the same SSR request with identical arguments, `c7t` executes `getCurrentUser()` **once** and shares the result.
-- **`$ref` Receipt Pool:** Repeated objects across islands are stored once in `window.__C7T_R.p` and referenced via `{"$ref": 0}`, preserving object identity (`a === b`) after revival while shrinking HTML payload size. `Date` and `URLSearchParams` values serialize losslessly.
+- **`$ref` Receipt Pool & Supported Types:** Repeated objects across islands are stored once in `window.__C7T_R.p` and referenced via `{"$ref": 0}`, preserving object identity (`a === b`) after revival while shrinking HTML payload size. Supported values are `null`, `undefined`, booleans, finite numbers, strings, `Date`, `URLSearchParams`, arrays, and plain objects; cyclic references and unsupported types (`Map`, `Set`, functions, custom class instances, `bigint`) throw explicit `TypeError` diagnostics with the property path. Serialized receipt scripts are capped at `2 MiB` by default (configurable via `maxReceiptBytes`).
+- **Public Client-Visible Data:** Both inline `<script id="__C7T_RECEIPTS__">` payloads and static `__c7t.json` sidecars are embedded into client HTML/assets. Never return secrets inside SSR receipt values or treat client receipts as proof of authorization.
 
 ---
 

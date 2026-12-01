@@ -164,7 +164,7 @@ export class ValidationError extends Error {
 }
 
 // =============================================================================
-// 3. Wire Envelopes (JSON RPC + NDJSON Bidirectional Streaming)
+// 3. Wire Envelopes (JSON RPC + Cancellable NDJSON Server Streaming)
 // =============================================================================
 export type RpcWireResponse<T = unknown> =
   | { readonly ok: true; readonly value: T }

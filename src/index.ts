@@ -1,7 +1,7 @@
 // @fierst/c7t ("Construct") — Isomorphic Core Entry Point
 
 import { defineEnv, type DefineEnvOptions, type EnvSchemaMap } from "./env.ts";
-import { head, type HeadConfig } from "./head.ts";
+import { head, type HeadConfig, type HeadMetaTag } from "./head.ts";
 import {
   HttpStatusError,
   RedirectSignal,
@@ -86,6 +86,7 @@ export {
   type DefineEnvOptions,
   type EnvSchemaMap,
   type HeadConfig,
+  type HeadMetaTag,
   type SearchParamOptions,
   type ServerCall,
   type InferCallValue,

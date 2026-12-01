@@ -1,10 +1,15 @@
 #!/usr/bin/env node
 // c7t ("Construct") — Unified CLI (`c7t build`, `c7t start`, `c7t create <dir> [--db=...]`, or `c7t <dir>`)
 
-import { existsSync } from "node:fs";
-import { resolve } from "node:path";
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { scaffoldProject } from "./create.mjs";
+
+const selfPkg = JSON.parse(
+  readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "package.json"), "utf-8"),
+);
 
 function parseFlag(args, prefix) {
   for (let i = 0; i < args.length; i++) {
@@ -32,16 +37,22 @@ async function runCli() {
   const rawArgs = process.argv.slice(2);
   const cmd = rawArgs[0];
 
+  if (cmd === "--version" || cmd === "-v") {
+    console.log(selfPkg.version);
+    return;
+  }
+
   if (cmd === "--help" || cmd === "-h" || cmd === "help") {
     console.log(
       [
         "c7t (Construct) CLI",
         "",
         "Usage:",
-        "  c7t <project-dir> [--db=sqlite|postgres|d1]   Scaffold a new c7t project",
-        "  c7t create <dir> [--db=sqlite|postgres|d1]    Scaffold a new c7t project",
-        "  c7t build [--adapter=<target>]                Build client + SSR + SSG + adapter output",
-        "  c7t start [--port=3000]                       Start built Node production server",
+        "  c7t <project-dir> [--db=sqlite|postgres|d1] [--install]   Scaffold a new c7t project",
+        "  c7t create <dir> [--db=sqlite|postgres|d1] [--install]    Scaffold a new c7t project",
+        "  c7t build [--adapter=<target>]                            Build client + SSR + SSG + adapter output",
+        "  c7t start [--port=3000]                                   Start built Node production server",
+        "  c7t --version                                             Print CLI version",
       ].join("\n"),
     );
     return;
@@ -94,11 +105,23 @@ async function runCli() {
   const positional = collectPositional(targetArgs, new Set(["--db"]));
   const dir = positional[0] ?? "my-c7t-app";
   const force = rawArgs.includes("--force") || rawArgs.includes("-f");
+  const install = rawArgs.includes("--install") || rawArgs.includes("-i");
 
-  scaffoldProject(dir, { force, db: dbFlag });
+  const absTarget = scaffoldProject(dir, { force, db: dbFlag });
+  if (install) {
+    if (process.platform === "win32") {
+      execFileSync("cmd.exe", ["/d", "/s", "/c", "npm install"], {
+        cwd: absTarget,
+        stdio: "inherit",
+      });
+    } else {
+      execFileSync("npm", ["install"], { cwd: absTarget, stdio: "inherit" });
+    }
+  }
   console.log(`\nConstructed c7t project in ./${dir}${dbFlag ? ` (Drizzle ${dbFlag})` : ""}`);
   const dbStep = dbFlag === "sqlite" || dbFlag === "postgres" ? "\n  npm run db:push" : "";
-  console.log(`\nNext steps:\n  cd ${dir}\n  npm install${dbStep}\n  npm run dev\n`);
+  const installStep = install ? "" : "\n  npm install";
+  console.log(`\nNext steps:\n  cd ${dir}${installStep}${dbStep}\n  npm run dev\n`);
 }
 
 runCli().catch((err) => {

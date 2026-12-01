@@ -195,10 +195,11 @@ export default function* DirectoryFilter() {
 
 Out of the box, hovering (`pointerenter`) or tabbing (`focusin`) onto any internal `<a href="/...">` link preloads the destination route's JS module—and if the target route is SSG-prerendered, preloads its `/__c7t.json` receipt sidecar too—making click navigation instantaneous.
 
-Control link behavior with two HTML attributes:
+Control link behavior with native HTML attributes:
 
 - `data-c7t-preload="off"` — Disable hover/focus preloading on a specific `<a href>` (e.g. a sign-out link).
 - `data-c7t-reload` — Bypass the client router and perform a full browser document load.
+- Native links with `download`, non-`_self` `target` (`_blank`), modifier keys, external origins, or same-page `#hash` fragments retain standard browser navigation automatically.
 
 Programmatic navigation is also available via `import { navigate } from "@fierst/c7t"`:
 

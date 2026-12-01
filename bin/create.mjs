@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // c7t ("Construct") — Zero-Dependency Project Scaffolder (`npx @fierst/c7t my-app [--db=sqlite|postgres|d1]`)
 
+import { execFileSync } from "node:child_process";
 import {
   cpSync,
   existsSync,
@@ -320,8 +321,24 @@ const isDirectCli =
 
 if (isDirectCli) {
   const rawArgs = process.argv.slice(2);
+  if (rawArgs.includes("--version") || rawArgs.includes("-v")) {
+    console.log(selfPkg.version);
+    process.exit(0);
+  }
+  if (rawArgs.includes("--help") || rawArgs.includes("-h")) {
+    console.log(
+      [
+        "create-c7t",
+        "",
+        "Usage:",
+        "  npx @fierst/c7t [project-dir] [--db=sqlite|postgres|d1] [--install] [--force]",
+      ].join("\n"),
+    );
+    process.exit(0);
+  }
   const dbFlag = parseFlag(rawArgs, "--db");
   const force = rawArgs.includes("--force") || rawArgs.includes("-f");
+  const install = rawArgs.includes("--install") || rawArgs.includes("-i");
   const positional = [];
   for (let i = 0; i < rawArgs.length; i++) {
     const a = rawArgs[i];
@@ -333,10 +350,21 @@ if (isDirectCli) {
   }
   const dir = positional[0] ?? "my-c7t-app";
   try {
-    scaffoldProject(dir, { force, db: dbFlag });
+    const absTarget = scaffoldProject(dir, { force, db: dbFlag });
+    if (install) {
+      if (process.platform === "win32") {
+        execFileSync("cmd.exe", ["/d", "/s", "/c", "npm install"], {
+          cwd: absTarget,
+          stdio: "inherit",
+        });
+      } else {
+        execFileSync("npm", ["install"], { cwd: absTarget, stdio: "inherit" });
+      }
+    }
     console.log(`\nConstructed c7t project in ./${dir}${dbFlag ? ` (Drizzle ${dbFlag})` : ""}`);
     const dbStep = dbFlag === "sqlite" || dbFlag === "postgres" ? "\n  npm run db:push" : "";
-    console.log(`\nNext steps:\n  cd ${dir}\n  npm install${dbStep}\n  npm run dev\n`);
+    const installStep = install ? "" : "\n  npm install";
+    console.log(`\nNext steps:\n  cd ${dir}${installStep}${dbStep}\n  npm run dev\n`);
   } catch (err) {
     console.error(`[c7t] ${err instanceof Error ? err.message : String(err)}`);
     process.exit(1);

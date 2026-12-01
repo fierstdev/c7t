@@ -292,9 +292,68 @@ export function registerServerFn(
 }
 
 // =============================================================================
-// 3. CSRF Protection + RPC / NDJSON Streaming Execution
+// 3. CSRF Protection + RPC / Cancellable NDJSON Streaming Execution
 // =============================================================================
-function verifySameOriginCsrf(c: HonoContext): Response | null {
+class BodyTooLargeError extends Error {
+  constructor(limit: number) {
+    super(`RPC request body exceeded limit (${limit} bytes)`);
+    this.name = "PayloadTooLargeError";
+  }
+}
+
+class RpcTimeoutError extends Error {
+  constructor(ms: number) {
+    super(`RPC request timed out after ${ms}ms`);
+    this.name = "TimeoutError";
+  }
+}
+
+const DEFAULT_MAX_JSON_BODY_BYTES = 1_048_576;
+const DEFAULT_MAX_MULTIPART_BODY_BYTES = 10_485_760;
+
+async function readBoundedBytes(reqRaw: Request, maxBytes: number): Promise<Uint8Array> {
+  const declaredLen = reqRaw.headers.get("content-length");
+  if (declaredLen !== null) {
+    const num = Number(declaredLen);
+    if (Number.isFinite(num) && num > maxBytes) {
+      throw new BodyTooLargeError(maxBytes);
+    }
+  }
+  const body = reqRaw.body;
+  if (!body) return new Uint8Array(0);
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        void reader.cancel().catch(() => {});
+        throw new BodyTooLargeError(maxBytes);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
+function resolveRequestId(c: HonoContext): string {
+  const raw = (c.req.header("x-request-id") ?? "").replace(/[^\w.-]/g, "").slice(0, 64);
+  return raw || crypto.randomUUID();
+}
+
+function verifySameOriginCsrf(c: HonoContext, opts?: { requireOrigin?: boolean }): Response | null {
   const secFetchSite = c.req.header("sec-fetch-site");
   if (secFetchSite === "cross-site") {
     return c.json(
@@ -307,7 +366,16 @@ function verifySameOriginCsrf(c: HonoContext): Response | null {
   }
 
   const origin = c.req.header("origin");
-  if (origin && origin !== "null") {
+  if (origin === "null") {
+    return c.json(
+      {
+        ok: false,
+        error: { name: "ForbiddenError", message: "Null Origin RPC blocked", status: 403 },
+      } satisfies RpcWireResponse,
+      403,
+    );
+  }
+  if (origin) {
     const reqOrigin = new URL(c.req.url).origin;
     if (origin !== reqOrigin) {
       return c.json(
@@ -322,11 +390,46 @@ function verifySameOriginCsrf(c: HonoContext): Response | null {
         403,
       );
     }
-  } else if (origin === "null") {
+  } else if (opts?.requireOrigin) {
     return c.json(
       {
         ok: false,
-        error: { name: "ForbiddenError", message: "Null Origin RPC blocked", status: 403 },
+        error: {
+          name: "ForbiddenError",
+          message: "Missing Origin header on RPC request",
+          status: 403,
+        },
+      } satisfies RpcWireResponse,
+      403,
+    );
+  }
+
+  const contentType = (c.req.header("content-type") ?? "").toLowerCase();
+  if (
+    contentType.includes("application/x-www-form-urlencoded") ||
+    contentType.includes("text/plain")
+  ) {
+    return c.json(
+      {
+        ok: false,
+        error: {
+          name: "ForbiddenError",
+          message: "Form Content-Type is not permitted on RPC endpoints",
+          status: 403,
+        },
+      } satisfies RpcWireResponse,
+      403,
+    );
+  }
+  if (contentType.includes("multipart/form-data") && !origin && !c.req.header("x-c7t-rpc")) {
+    return c.json(
+      {
+        ok: false,
+        error: {
+          name: "ForbiddenError",
+          message: "Multipart RPC requires Origin or X-C7T-RPC header",
+          status: 403,
+        },
       } satisfies RpcWireResponse,
       403,
     );
@@ -339,7 +442,10 @@ function isProductionMode(): boolean {
   return typeof process !== "undefined" && process.env?.NODE_ENV === "production";
 }
 
-function serializeErrorToEnvelope(err: unknown): {
+function serializeErrorToEnvelope(
+  err: unknown,
+  reqId?: string,
+): {
   status: number;
   body: RpcWireResponse;
 } {
@@ -347,6 +453,24 @@ function serializeErrorToEnvelope(err: unknown): {
     return {
       status: 200,
       body: { ok: false, redirect: { location: err.location, status: err.status } },
+    };
+  }
+  if (err instanceof BodyTooLargeError) {
+    return {
+      status: 413,
+      body: {
+        ok: false,
+        error: { name: "PayloadTooLargeError", message: err.message, status: 413 },
+      },
+    };
+  }
+  if (err instanceof RpcTimeoutError) {
+    return {
+      status: 504,
+      body: {
+        ok: false,
+        error: { name: "TimeoutError", message: err.message, status: 504 },
+      },
     };
   }
   if (err instanceof ValidationError) {
@@ -378,7 +502,7 @@ function serializeErrorToEnvelope(err: unknown): {
     };
   }
   if (isProductionMode()) {
-    console.error("[c7t RPC error]", err);
+    console.error(`[c7t RPC error]${reqId ? ` [reqId=${reqId}]` : ""}`, err);
     return {
       status: 500,
       body: {
@@ -398,8 +522,22 @@ function serializeErrorToEnvelope(err: unknown): {
   };
 }
 
-async function handleRpcRequest(c: HonoContext, fnId: string): Promise<Response> {
-  const csrfBlocked = verifySameOriginCsrf(c);
+interface RpcHandlerRuntimeOptions {
+  maxJsonBodyBytes: number;
+  maxMultipartBodyBytes: number;
+  rpcTimeoutMs?: number;
+  requireOrigin?: boolean;
+}
+
+async function handleRpcRequest(
+  c: HonoContext,
+  fnId: string,
+  rpcOpts: RpcHandlerRuntimeOptions,
+): Promise<Response> {
+  const reqId = resolveRequestId(c);
+  c.header("X-Request-Id", reqId);
+
+  const csrfBlocked = verifySameOriginCsrf(c, { requireOrigin: rpcOpts.requireOrigin });
   if (csrfBlocked) return csrfBlocked;
 
   const entry = rpcRegistry.get(fnId);
@@ -417,13 +555,28 @@ async function handleRpcRequest(c: HonoContext, fnId: string): Promise<Response>
   const contentType = c.req.header("content-type") ?? "";
   try {
     if (contentType.includes("multipart/form-data")) {
-      const formData = await c.req.formData();
+      const rawBytes = await readBoundedBytes(c.req.raw, rpcOpts.maxMultipartBodyBytes);
+      const boundedReq = new Request(c.req.url, {
+        method: "POST",
+        headers: c.req.raw.headers,
+        body: rawBytes as BodyInit,
+      });
+      const formData = await boundedReq.formData();
       args = decodeMultipartRpcArgs(formData);
     } else {
-      const body = (await c.req.json()) as { args?: unknown[] };
-      if (Array.isArray(body?.args)) args = body.args;
+      const rawBytes = await readBoundedBytes(c.req.raw, rpcOpts.maxJsonBodyBytes);
+      const text = new TextDecoder().decode(rawBytes);
+      const body = JSON.parse(text) as { args?: unknown[] };
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        throw new Error("Invalid JSON RPC envelope");
+      }
+      if (Array.isArray(body.args)) args = body.args;
     }
-  } catch {
+  } catch (err) {
+    if (err instanceof BodyTooLargeError) {
+      const { status, body } = serializeErrorToEnvelope(err, reqId);
+      return c.json(body, status as 413);
+    }
     return c.json(
       {
         ok: false,
@@ -439,12 +592,12 @@ async function handleRpcRequest(c: HonoContext, fnId: string): Promise<Response>
       const validated = await validateSchema(entry.schema, args[0]);
       args = [validated];
     } catch (validationErr) {
-      const { status, body } = serializeErrorToEnvelope(validationErr);
+      const { status, body } = serializeErrorToEnvelope(validationErr, reqId);
       return c.json(body, status as 400);
     }
   }
 
-  // Bidirectional NDJSON Streaming for `async function*` server generators
+  // Cancellable NDJSON Server Streaming for `async function*` server generators
   if (entry.isStream) {
     const streamAbort = new AbortController();
     const onReqAbort = () => streamAbort.abort();
@@ -534,7 +687,7 @@ async function handleRpcRequest(c: HonoContext, fnId: string): Promise<Response>
               });
             } else {
               if (isProductionMode()) {
-                console.error("[c7t stream error]", err);
+                console.error(`[c7t stream error] [reqId=${reqId}]`, err);
                 sendFrame({
                   type: "error",
                   name: "InternalServerError",
@@ -569,21 +722,47 @@ async function handleRpcRequest(c: HonoContext, fnId: string): Promise<Response>
         "Content-Type": "application/x-ndjson; charset=utf-8",
         "Cache-Control": "no-store",
         "X-Content-Type-Options": "nosniff",
+        "X-Request-Id": reqId,
       },
     });
   }
 
   // Standard Request-Response RPC
+  const timeoutMs = rpcOpts.rpcTimeoutMs;
+  const timeoutAc = timeoutMs && timeoutMs > 0 ? new AbortController() : null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const execSignal = timeoutAc
+    ? AbortSignal.any([c.req.raw.signal, timeoutAc.signal])
+    : c.req.raw.signal;
+
   try {
-    const value = await runWithRequestContext(c, () => entry.handler(...args));
+    const execPromise = Promise.resolve(
+      runWithRequestContext(c, () => entry.handler(...args), execSignal),
+    );
+    const value =
+      timeoutAc && timeoutMs
+        ? await Promise.race([
+            execPromise,
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(() => {
+                timeoutAc.abort();
+                reject(new RpcTimeoutError(timeoutMs));
+              }, timeoutMs);
+            }),
+          ])
+        : await execPromise;
     if (value instanceof RedirectSignal || value instanceof HttpStatusError) {
-      const { status, body } = serializeErrorToEnvelope(value);
-      return c.json(body, status as 200);
+      const { status, body } = serializeErrorToEnvelope(value, reqId);
+      return c.json(body, status as 200, { "Cache-Control": "no-store" });
     }
-    return c.json({ ok: true, value } satisfies RpcWireResponse, 200);
+    return c.json({ ok: true, value } satisfies RpcWireResponse, 200, {
+      "Cache-Control": "no-store",
+    });
   } catch (err) {
-    const { status, body } = serializeErrorToEnvelope(err);
-    return c.json(body, status as 200);
+    const { status, body } = serializeErrorToEnvelope(err, reqId);
+    return c.json(body, status as 200, { "Cache-Control": "no-store" });
+  } finally {
+    if (timer !== null) clearTimeout(timer);
   }
 }
 
@@ -609,6 +788,19 @@ export interface CreateServerOptions {
   csr?: CsrMode;
   /** Base RPC endpoint prefix (default: '/_c7t/rpc') */
   rpcBase?: string;
+  /** Maximum JSON RPC body size in bytes (default: `1048576` = 1 MiB) */
+  maxJsonBodyBytes?: number;
+  /** Maximum multipart/form-data RPC body size in bytes (default: `10485760` = 10 MiB) */
+  maxMultipartBodyBytes?: number;
+  /** Maximum State Receipt payload size in bytes (default: `2097152` = 2 MiB) */
+  maxReceiptBytes?: number;
+  /** Optional per-RPC timeout in milliseconds (returns HTTP `504` on expiry) */
+  rpcTimeoutMs?: number;
+  /** CSRF policy options */
+  csrf?: {
+    /** Require a matching `Origin` header on all `POST /_c7t/rpc/*` requests */
+    requireOrigin?: boolean;
+  };
   /** Render mode: `'stream'` (default, fast TTFB) or `'string'` (buffered) */
   ssrMode?: "stream" | "string";
   /** Document shell options (title, head, manifest, importmap, CSP nonce, clientBootstrap) */
@@ -754,10 +946,31 @@ export function createServer(options: CreateServerOptions = {}): Hono<any> {
     }
   }
 
-  // 3. Mount RPC & NDJSON Streaming Endpoint
-  app.post(`${rpcBase}/:fnId`, (c) => {
+  const rpcRuntimeOpts: RpcHandlerRuntimeOptions = {
+    maxJsonBodyBytes: options.maxJsonBodyBytes ?? DEFAULT_MAX_JSON_BODY_BYTES,
+    maxMultipartBodyBytes: options.maxMultipartBodyBytes ?? DEFAULT_MAX_MULTIPART_BODY_BYTES,
+    rpcTimeoutMs: options.rpcTimeoutMs,
+    requireOrigin: options.csrf?.requireOrigin,
+  };
+
+  // 3. Mount RPC & Cancellable NDJSON Streaming Endpoint (POST only -> 405 on other methods)
+  app.all(`${rpcBase}/:fnId`, (c) => {
+    if (c.req.method !== "POST") {
+      return c.json(
+        {
+          ok: false,
+          error: {
+            name: "MethodNotAllowedError",
+            message: "RPC endpoints require HTTP POST",
+            status: 405,
+          },
+        } satisfies RpcWireResponse,
+        405,
+        { Allow: "POST" },
+      );
+    }
     const fnId = decodeURIComponent(c.req.param("fnId"));
-    return handleRpcRequest(c, fnId);
+    return handleRpcRequest(c, fnId, rpcRuntimeOpts);
   });
 
   // 4. Allow user escape-hatch routes (Stripe webhooks, custom APIs, health checks)
@@ -871,7 +1084,7 @@ export function createServer(options: CreateServerOptions = {}): Hono<any> {
       return c.text("Not Found", 404);
     }
 
-    const receipts = createReceiptCollector();
+    const receipts = createReceiptCollector({ maxBytes: options.maxReceiptBytes });
     const devManifest: RevivalManifest = {
       ...DEFAULT_DEV_MANIFEST,
       ...(defaultClientRevivalUrl ? { "@fierst/c7t/client-entry": defaultClientRevivalUrl } : {}),

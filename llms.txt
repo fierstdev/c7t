@@ -272,10 +272,11 @@ export default function* ProjectOverview(props: RouteProps<"/projects/[id]">) {
 }
 ```
 
-### Automatic Per-Request Memoization & `$ref` Deduplication
+### Automatic Per-Request Memoization, `$ref` Deduplication & Trust Model
 
 - **Request Memoization:** If both `layout.tsx` and `index.tsx` call `yield* getCurrentUser()` during the same SSR request with identical arguments, `c7t` executes `getCurrentUser()` **once** and shares the result.
-- **`$ref` Receipt Pool:** Repeated objects across islands are stored once in `window.__C7T_R.p` and referenced via `{"$ref": 0}`, preserving object identity (`a === b`) after revival while shrinking HTML payload size. `Date` and `URLSearchParams` values serialize losslessly.
+- **`$ref` Receipt Pool & Supported Types:** Repeated objects across islands are stored once in `window.__C7T_R.p` and referenced via `{"$ref": 0}`, preserving object identity (`a === b`) after revival while shrinking HTML payload size. Supported values are `null`, `undefined`, booleans, finite numbers, strings, `Date`, `URLSearchParams`, arrays, and plain objects; cyclic references and unsupported types (`Map`, `Set`, functions, custom class instances, `bigint`) throw explicit `TypeError` diagnostics with the property path. Serialized receipt scripts are capped at `2 MiB` by default (configurable via `maxReceiptBytes`).
+- **Public Client-Visible Data:** Both inline `<script id="__C7T_RECEIPTS__">` payloads and static `__c7t.json` sidecars are embedded into client HTML/assets. Never return secrets inside SSR receipt values or treat client receipts as proof of authorization.
 
 ---
 
@@ -476,12 +477,12 @@ export async function* AnalyticsWidget(props: { orgId: string }) {
 
 ---
 
-## 2. Bidirectional NDJSON Server Streams (`server(async function* ...)`)
+## 2. Cancellable NDJSON Server Streams (`server(async function* ...)`)
 
 Need to stream LLM tokens, CSV import progress, build logs, or live ticker updates from your server? Pass an **`async function*`** to `server(...)` (or export `async function*` from `*.server.ts`):
 
-- **Wire Protocol:** Streams `application/x-ndjson` frames over standard HTTP `fetch()` (works through every CDN, corporate proxy, Cloudflare Worker, and Vercel Function without WebSockets).
-- **Zero Manual `ctx.refresh()`:** Each `yield` frame received by `for await` on the client automatically schedules a compiled DOM slot patch on the calling component!
+- **Wire Protocol:** Streams one-way server-to-client `application/x-ndjson` frames over standard HTTP `POST` + `fetch()` (working through CDNs, reverse proxies, Cloudflare Workers, and Node without WebSockets).
+- **Automatic Client Refresh (`function*` vs `async function*`):** Inside a synchronous `function*` setup view component, DOM event handlers trigger automatic slot patching when each `await` / `for await` tick completes (`ctx.refresh()` is only needed for external timer/subscription callbacks). Inside `async function*` components waiting on `for await (props of ctx)` or background tasks, return `() => (<JSX />)` for interactive slots or mutate locals before yielding.
 - **End-to-End Cancellation Teardown:** If the user clicks a "Cancel" button (`break`), navigates away, or closes the browser tab, `c7t` aborts the `fetch()` request, Hono aborts `req.signal`, and `c7t` invokes `gen.return()` on the backend generator—running your server's `finally` block immediately to release database cursors or upstream AI streams!
 
 ### Real-World Example: Cancellable AI Assistant Stream
@@ -836,10 +837,11 @@ export default function* DirectoryFilter() {
 
 Out of the box, hovering (`pointerenter`) or tabbing (`focusin`) onto any internal `<a href="/...">` link preloads the destination route's JS module—and if the target route is SSG-prerendered, preloads its `/__c7t.json` receipt sidecar too—making click navigation instantaneous.
 
-Control link behavior with two HTML attributes:
+Control link behavior with native HTML attributes:
 
 - `data-c7t-preload="off"` — Disable hover/focus preloading on a specific `<a href>` (e.g. a sign-out link).
 - `data-c7t-reload` — Bypass the client router and perform a full browser document load.
+- Native links with `download`, non-`_self` `target` (`_blank`), modifier keys, external origins, or same-page `#hash` fragments retain standard browser navigation automatically.
 
 Programmatic navigation is also available via `import { navigate } from "@fierst/c7t"`:
 
@@ -1051,12 +1053,13 @@ export const env = defineEnv({
 
 ---
 
-## 6. Built-In Security Protections
+## 6. Built-In Security Protections & Trust Boundaries
 
-1. **Cross-Site Request Forgery (CSRF) Guard:** Every `POST /_c7t/rpc/:id` call checks `Sec-Fetch-Site` (blocking `cross-site`) and verifies `Origin` against the request's origin (blocking mismatched or `"null"` origins with HTTP `403`).
-2. **SHA-256 Production RPC Hashing:** During `c7t build`, internal file paths and function names are hashed (`/_c7t/rpc/c7t_a1b2c3d4e5f6`) so production bundles never expose your source directory layout.
-3. **Production `500` Error Sanitization:** When `NODE_ENV === "production"`, unexpected exceptions thrown inside RPC or NDJSON streaming handlers are logged on the server (`[c7t RPC error]`) and masked on the wire as `"Internal Server Error"` (`500`), while intentional `ValidationError` (`400`), `HttpStatusError` (`unauthorized()`, `forbidden()`, `notFound()`, `httpError()`), and `RedirectSignal` messages pass through intact.
-4. **Compiler Server-Import Guard:** Importing runtime bindings from `@fierst/c7t/server` (`req`, `cookies`, `createSession`) outside a `server(...)` block in a client-bundled `.tsx` file fails the build immediately with an explicit error naming the leaked identifier.
+1. **Explicit Authorization Inside Every `server()` Call:** `@fierst/c7t` compiles every exported or colocated `server()` function to a callable `POST /_c7t/rpc/:id` endpoint, and does **not** implicitly authenticate callers or enforce tenant ownership. Always verify session authentication (`req.user`) and object-level ownership (`doc.ownerId === req.user.id`) inside every sensitive handler.
+2. **Cross-Site Request Forgery (CSRF) Guard & Method Lock:** RPC routes accept **only `POST`** (other methods return `405` with `Allow: POST`), block `Sec-Fetch-Site: cross-site`, reject mismatched or `"null"` `Origin` headers, reject HTML `<form>` `application/x-www-form-urlencoded` / `text/plain` bodies, and require `Origin` or `X-C7T-RPC` on multipart uploads (with optional strict `csrf: { requireOrigin: true }`).
+3. **Request Body Limits, Timeouts & Correlation IDs:** `createServer()` caps JSON RPC bodies at `1 MiB` (`maxJsonBodyBytes`), multipart uploads at `10 MiB` (`maxMultipartBodyBytes`), supports per-RPC timeouts (`rpcTimeoutMs`, returning `504`), and emits `X-Request-Id` headers alongside `[reqId=...]` error logs.
+4. **SHA-256 Production RPC Hashing & Error Masking:** During `c7t build`, RPC endpoint IDs are hashed (`/_c7t/rpc/c7t_...`) and when `NODE_ENV === "production"`, unexpected exceptions are logged server-side and masked as `"Internal Server Error"` (`500`).
+5. **Compiler Server-Import Guard & Webhooks:** Importing runtime bindings from `@fierst/c7t/server` outside `server(...)` or exporting non-function values from `*.server.ts` fails client compilation immediately. Use raw file-system Hono `POST(c)` endpoints (`src/routes/api/webhook.ts`) with provider HMAC signature verification for external webhooks rather than RPC endpoints.
 
 ---
 
@@ -1195,7 +1198,7 @@ Configure your target adapter in `vite.config.ts` (or override on the CLI via `c
 
 ### A. Node.js (`@fierst/c7t/node` — Default)
 
-Builds a standalone, zero-dependency Node HTTP server (`dist/server/start.mjs`) that serves `dist/client` with `Cache-Control: public, max-age=31536000, immutable` on `/assets/*` and streams SSR + NDJSON RPCs:
+Builds a standalone, zero-dependency Node HTTP server (`dist/server/start.mjs`) with graceful `SIGTERM`/`SIGINT` shutdown that serves `dist/client` with `Cache-Control: public, max-age=31536000, immutable` on `/assets/*` and streams SSR + NDJSON RPCs (pass `trustProxy: true` or set `TRUST_PROXY=1` when deployed behind a TLS-terminating reverse proxy):
 
 ```ts
 // vite.config.ts
@@ -1204,7 +1207,7 @@ import c7t from "@fierst/c7t/vite";
 import { nodeAdapter } from "@fierst/c7t/node";
 
 export default defineConfig({
-  plugins: [c7t({ adapter: nodeAdapter({ port: 3000 }) })],
+  plugins: [c7t({ adapter: nodeAdapter({ port: 3000, trustProxy: true }) })],
 });
 ```
 
@@ -1217,7 +1220,7 @@ PORT=8080 node dist/server/start.mjs
 
 ### B. Cloudflare Workers (`@fierst/c7t/cloudflare`)
 
-Emits `dist/worker.mjs` + `dist/client` static assets wired through Cloudflare Workers Static Assets (`env.ASSETS`) before falling through to edge SSR and streaming RPCs:
+Emits `dist/worker.mjs` + `dist/client` static assets wired through Cloudflare Workers Static Assets (`env.ASSETS`) before falling through to edge SSR and streaming RPCs (verified locally against `dist/worker.mjs` + mock `ASSETS`/D1 bindings; validate on a staging Worker with your target Wrangler bindings before production cutover):
 
 ```ts
 // vite.config.ts
@@ -1247,7 +1250,7 @@ Minimal `wrangler.jsonc`:
 
 ### C. Vercel (`@fierst/c7t/vercel` — Build Output API v3)
 
-Emits a ready-to-deploy `.vercel/output` directory (`config.json` v3 + `static/` CDN assets/SSG sidecars + `functions/index.func` Web `fetch` handler):
+Emits a `.vercel/output` directory (`config.json` v3 + `static/` CDN assets/SSG sidecars + `functions/index.func` Web `fetch` handler; verified locally via Build Output v3 execution — validate with a staging `vercel deploy --prebuilt` preview before production cutover):
 
 ```ts
 // vite.config.ts
@@ -1288,7 +1291,7 @@ Run with `c7t build && bun dist/server/start.bun.mjs`.
 
 ### E. Pure Static Site Hosting (`@fierst/c7t/static`)
 
-Prerenders every route (`mode: "all"`), crawls internal links, writes `__c7t.json` SPA sidecars, generates `dist/client/404.html` from `src/routes/404.tsx`, and removes `dist/server`—ready for GitHub Pages, Cloudflare Pages, Netlify, or S3:
+Prerenders every route (`mode: "all"`), crawls internal links, writes `__c7t.json` SPA sidecars, generates `dist/client/404.html` from `src/routes/404.tsx`, and removes `dist/server`—ready for GitHub Pages, Cloudflare Pages, Netlify, or S3. `buildStaticSite()` fails the build immediately if any route sets `prerender = false`, exports mutating HTTP handlers (`POST`/`PUT`/`PATCH`/`DELETE`), or defines un-prerendered dynamic `[param]` routes that match zero crawled URLs:
 
 ```ts
 // vite.config.ts
@@ -1527,8 +1530,8 @@ Safe to import in any `.tsx` or `.ts` module (SSR, SSG, and Browser):
 | -------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `server(fn)` / `server(Schema, fn)`                                                          | Wrap an `async (...args) => T` function into a dual-protocol `ServerCall<T>` (`yield*` + `await`), or wrap an `async function* (...args)` into an NDJSON streaming generator (`for await`). Optional first argument validates `args[0]` via Standard Schema v1 (Valibot, Zod, ArkType). |
 | `all([...calls])`                                                                            | Execute a tuple or array of `ServerCall` / `STEP` generators concurrently (`Promise.all` on SSR/client mount, 0-tick replay on revival) and return their typed tuple `[A, B, ...]`.                                                                                                     |
-| `head(config)`                                                                               | `{ title?, description?, canonical?, meta?: HeadMetaTag[] }`. Merges outer-to-inner into `<head>` on SSR and updates `document` head tags in-place on client navigation.                                                                                                                |
-| `searchParam(key, defaultValue, opts?)`                                                      | Returns a Blokd `Signal<T>` (`string \| number \| boolean`) synced with URL query parameter `key`. Works directly with `bind:value` and `bind:checked`. Options: `{ replace?: boolean }` (default `true`).                                                                              |
+| `head(config)`                                                                               | `{ title?, description?, canonical?, meta?: Record<string, string \| null \| undefined> \| HeadMetaTag[] }`. Merges outer-to-inner into `<head>` on SSR and updates `document` head tags uniquely in-place on client navigation. |
+| `searchParam(key, defaultValue, opts?)`                                                      | Returns a Blokd `Signal<T>` (`string \| number \| boolean`) synced with URL query parameter `key` and automatically cleaned up when its owning component unmounts. Options: `{ replace?: boolean }` (default `true`). |
 | `defineEnv({ server, public, runtimeEnv? })`                                                 | Validate environment variables via Standard Schema v1 across Cloudflare `req.env`, `process.env`, and `import.meta.env`. Accessing a `server` key in the browser throws immediately.                                                                                                    |
 | `redirect(location, status?)`                                                                | Construct a `RedirectSignal` (`301 \| 302 \| 303 \| 307 \| 308`, default `302`). Throw inside SSR routes or `server()` handlers (`throw redirect("/login")`).                                                                                                                           |
 | `notFound(msg?)`, `unauthorized(msg?)`, `forbidden(msg?)`, `httpError(status, msg?, data?)`  | Construct an `HttpStatusError` (`404`, `401`, `403`, or custom HTTP status). `throw notFound()` on SSR renders `src/routes/404.tsx` with HTTP `404`.                                                                                                                                    |
@@ -1562,7 +1565,11 @@ Server-only module (importing runtime bindings outside `server(...)` in client c
 - `errorComponent?: ComponentFn<{ error: unknown; reset: () => void }>` — Overrides `src/routes/error.tsx`.
 - `styles?: readonly string[]` — Additional stylesheet hrefs injected into `<head>`.
 - `ssrMode?: "stream" | "string"` — Defaults to `"stream"`.
-- `rpcBase?: string` — Defaults to `"/_c7t/rpc"`.
+- `rpcBase?: string` — Defaults to `"/_c7t/rpc"` (accepts `POST` only; returns `405` on other methods).
+- `maxJsonBodyBytes?: number` / `maxMultipartBodyBytes?: number` — RPC body caps returning `413` (`1 MiB` / `10 MiB` defaults).
+- `maxReceiptBytes?: number` — Maximum State Receipt payload size (`2 MiB` default).
+- `rpcTimeoutMs?: number` — Optional per-RPC timeout returning `504`.
+- `csrf?: { requireOrigin?: boolean }` — Require a matching `Origin` header on all RPC requests.
 - `document?: Omit<DocumentOptions, "receipts"> & { clientEntryUrl?: string }` — Customize `lang`, `title`, `head`, `nonce` (CSP), `importmap`, or `revive` (`true | false | "auto"`).
 - `manifest?: RevivalManifest` — Explicit production asset manifest override.
 
@@ -1586,7 +1593,7 @@ Server-only module (importing runtime bindings outside `server(...)` in client c
 | `c7t(options?)`                                              | Default & named Vite+ plugin (`routesDir`, `serverEntry`, `hashIds`, `adapter`, `prerender?: boolean \| "marked" \| "all"`, `csr?: "auto" \| "islands" \| boolean`, `blokd`). |
 | `buildApp(options?)`                                         | Programmatic 3-stage production builder (`{ root?, adapter?, prerender?, logLevel? }`) returning `BuildAppResult`.                                                            |
 | `compileC7tModule(code, opts)`                               | Low-level Oxc AST transform for `*.server.ts` and colocated `server()` / `prerender` stripping.                                                                               |
-| `c7t <dir> [--db=sqlite\|postgres\|d1]` / `c7t create <dir>` | Scaffold a new `c7t` starter project (with optional Drizzle + `drizzle-valibot` database setup).                                                                              |
+| `c7t <dir> [--db=sqlite\|postgres\|d1] [--install]` / `c7t create <dir>` | Scaffold a new `c7t` starter project (with optional `--install` dependency install and Drizzle + `drizzle-valibot` database setup). Supports `--version` and `--help`. |
 | `c7t build [--adapter=<t>] [--prerender=all\|marked\|false]` | Run Client -> SSR -> SSG + Adapter build pipeline.                                                                                                                            |
 | `c7t start [--port=3000]`                                    | Boot `dist/server/start.mjs` in production mode.                                                                                                                              |
 

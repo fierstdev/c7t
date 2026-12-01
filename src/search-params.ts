@@ -1,9 +1,11 @@
 // @fierst/c7t — Bindable URL Search Params (`searchParam('q', '')` -> `Signal<T>`)
 
-import { signal, type Signal } from "@fierst/blokd";
+import { _getActiveOwner, signal, type Signal } from "@fierst/blokd";
 import { useRoute } from "./router.ts";
 
 export interface SearchParamOptions<T> {
+  /** Use `history.replaceState` (`true`, default) or `history.pushState` (`false`). */
+  replace?: boolean;
   /** `'replace'` (default, ideal for typing/filtering) or `'push'` (creates browser Back entry) */
   history?: "replace" | "push";
   parse?: (raw: string) => T;
@@ -70,6 +72,10 @@ export function searchParam<T extends string | number | boolean>(
       inner.set(next);
     };
     activeParamListeners.add(syncFromUrl);
+    const owner = _getActiveOwner();
+    owner?.signal.addEventListener("abort", () => activeParamListeners.delete(syncFromUrl), {
+      once: true,
+    });
   }
 
   function writeUrl(next: T) {
@@ -85,7 +91,8 @@ export function searchParam<T extends string | number | boolean>(
       const nextHref = url.pathname + url.search + url.hash;
       const curHref = window.location.pathname + window.location.search + window.location.hash;
       if (nextHref !== curHref) {
-        if (options.history === "push") {
+        const shouldPush = options.history ? options.history === "push" : options.replace === false;
+        if (shouldPush) {
           window.history.pushState(null, "", nextHref);
         } else {
           window.history.replaceState(null, "", nextHref);

@@ -190,6 +190,10 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuildAppR
 
   if (adapterName === "node") {
     const startPath = join(absServerDir, "start.mjs");
+    const trustProxyLine =
+      adapterOpts.trustProxy !== undefined
+        ? `  trustProxy: ${Boolean(adapterOpts.trustProxy)},\n`
+        : "";
     const startSource =
       `import { fileURLToPath } from "node:url";\n` +
       `import { app, serveNode } from "./entry.mjs";\n\n` +
@@ -201,10 +205,17 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuildAppR
       `  port,\n` +
       `  hostname,\n` +
       `  clientDir,\n` +
+      trustProxyLine +
       `  onListen: ({ port: activePort }) => {\n` +
       `    console.log(\`[c7t] Production server listening on http://localhost:\${activePort}\`);\n` +
       `  },\n` +
-      `});\n`;
+      `});\n` +
+      `const shutdown = () => {\n` +
+      `  server.closeAllConnections?.();\n` +
+      `  server.close(() => process.exit(0));\n` +
+      `};\n` +
+      `process.once("SIGTERM", shutdown);\n` +
+      `process.once("SIGINT", shutdown);\n`;
     await writeFile(startPath, startSource, "utf-8");
     entryFile = startPath;
   } else if (adapterName === "bun") {
@@ -216,14 +227,21 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuildAppR
       `const clientDir = fileURLToPath(new URL("../client", import.meta.url));\n` +
       `const port = Number(process.env.PORT) || ${Number(adapterOpts.port) || 3000};\n` +
       `const hostname = process.env.HOST || ${JSON.stringify(adapterOpts.hostname ?? "0.0.0.0")};\n\n` +
-      `export default serveBun(app, {\n` +
+      `export const server = serveBun(app, {\n` +
       `  port,\n` +
       `  hostname,\n` +
       `  clientDir,\n` +
       `  onListen: ({ port: activePort }) => {\n` +
       `    console.log(\`[c7t] Bun production server listening on http://localhost:\${activePort}\`);\n` +
       `  },\n` +
-      `});\n`;
+      `});\n` +
+      `const shutdown = () => {\n` +
+      `  server.stop(true);\n` +
+      `  process.exit(0);\n` +
+      `};\n` +
+      `process.once("SIGTERM", shutdown);\n` +
+      `process.once("SIGINT", shutdown);\n` +
+      `export default server;\n`;
     await writeFile(startPath, startSource, "utf-8");
     entryFile = startPath;
   } else if (adapterName === "cloudflare") {

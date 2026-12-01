@@ -107,7 +107,7 @@ export function createSessionWithCookies<TData extends Record<string, any>>(
   async function sign(data: TData): Promise<string> {
     const envelope: SignedEnvelope<TData> = {
       d: data,
-      exp: maxAge > 0 ? Math.floor(Date.now() / 1000) + maxAge : undefined,
+      exp: Number.isFinite(maxAge) ? Math.floor(Date.now() / 1000) + maxAge : undefined,
     };
     const payloadB64 = toBase64Url(encoder.encode(JSON.stringify(envelope)));
     const key = await getHmacKey(secrets[0]);
@@ -144,6 +144,15 @@ export function createSessionWithCookies<TData extends Record<string, any>>(
     if (!payloadBytes) return null;
     try {
       const parsed = JSON.parse(decoder.decode(payloadBytes)) as SignedEnvelope<TData>;
+      if (!parsed || typeof parsed !== "object" || !("d" in parsed)) {
+        return null;
+      }
+      if (
+        parsed.exp !== undefined &&
+        (typeof parsed.exp !== "number" || !Number.isFinite(parsed.exp))
+      ) {
+        return null;
+      }
       if (parsed.exp !== undefined && Math.floor(Date.now() / 1000) > parsed.exp) {
         return null;
       }
@@ -163,7 +172,8 @@ export function createSessionWithCookies<TData extends Record<string, any>>(
     },
     async set(data: TData): Promise<void> {
       const signed = await sign(data);
-      const isSecure = config.secure ?? cookieBridge.isHttps?.() ?? false;
+      const isSecure =
+        config.secure ?? (sameSite === "None" ? true : (cookieBridge.isHttps?.() ?? false));
       cookieBridge.set(cookieName, signed, {
         path,
         maxAge,

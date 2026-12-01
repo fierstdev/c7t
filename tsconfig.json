@@ -27,5 +27,5 @@
       "@fierst/c7t/vite": ["./src/vite.ts"]
     }
   },
-  "include": ["src", "example", "tests", "vite.config.ts"]
+  "include": ["src", "example", "examples", "tests", "vite.config.ts"]
 }

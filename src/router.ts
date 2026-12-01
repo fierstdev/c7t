@@ -560,17 +560,28 @@ export function installClientRouter(options: ClientRouterOptions): () => void {
   const preloadedRoutes = new Set<string>();
   const sidecarCache = new Map<string, Promise<EncodedReceiptStore | null>>();
   const ac = new AbortController();
+  let navSeq = 0;
+  let navAbort: AbortController | null = null;
 
-  function fetchSidecar(pathname: string): Promise<EncodedReceiptStore | null> {
+  function fetchSidecar(
+    pathname: string,
+    signal?: AbortSignal,
+  ): Promise<EncodedReceiptStore | null> {
     const url = toSidecarUrl(pathname);
     let cached = sidecarCache.get(url);
     if (!cached) {
-      cached = fetcher
-        ? fetcher(url, { headers: { Accept: "application/json" } })
+      const reqPromise = fetcher
+        ? fetcher(url, { headers: { Accept: "application/json" }, signal })
             .then((res) => (res.ok ? (res.json() as Promise<EncodedReceiptStore>) : null))
-            .catch(() => null)
+            .catch((err) => {
+              if (signal?.aborted || (err as { name?: string })?.name === "AbortError") {
+                sidecarCache.delete(url);
+              }
+              return null;
+            })
         : Promise.resolve(null);
-      sidecarCache.set(url, cached);
+      sidecarCache.set(url, reqPromise);
+      cached = reqPromise;
     }
     return cached;
   }
@@ -599,9 +610,19 @@ export function installClientRouter(options: ClientRouterOptions): () => void {
     }
   }
 
-  async function applyNavigation(nextUrl: string, useTransition: boolean) {
+  async function applyNavigation(
+    nextUrl: string,
+    useTransition: boolean,
+    navMeta?: { hash?: string; isPop?: boolean },
+  ) {
     const nextMatch = matchNestedRoutes(routes, nextUrl);
     if (!nextMatch) return;
+
+    navAbort?.abort();
+    const myAbort = new AbortController();
+    navAbort = myAbort;
+    const seq = ++navSeq;
+    const prevPathname = currentMatch?.pathname;
 
     // Find first depth where route segment identity diverges
     let divergeDepth = 0;
@@ -621,7 +642,10 @@ export function installClientRouter(options: ClientRouterOptions): () => void {
     }
 
     // If navigating to a statically prerendered SSG route, load its `__c7t.json` sidecar (0 server RPCs!)
-    const sidecarStore = nextMatch.prerender ? await fetchSidecar(nextMatch.pathname) : null;
+    const sidecarStore = nextMatch.prerender
+      ? await fetchSidecar(nextMatch.pathname, myAbort.signal)
+      : null;
+    if (seq !== navSeq || ac.signal.aborted) return;
 
     // If keeping an outer SSR layout that hasn't revived yet, wake it first so its Context is live!
     if (divergeDepth > 0) {
@@ -629,10 +653,12 @@ export function installClientRouter(options: ClientRouterOptions): () => void {
       const dormantAncestor = outletEl?.closest?.("[data-blokd-src]") as any;
       if (dormantAncestor && !dormantAncestor.__blokdCtx && options.wakeIsland) {
         await options.wakeIsland(dormantAncestor);
+        if (seq !== navSeq || ac.signal.aborted) return;
       }
     }
 
     const commit = () => {
+      if (seq !== navSeq || ac.signal.aborted) return;
       disposeFromDepth(divergeDepth);
 
       const container: Element | null =
@@ -662,6 +688,16 @@ export function installClientRouter(options: ClientRouterOptions): () => void {
       dynamicHandles.set(divergeDepth, handle);
       currentMatch = nextMatch;
       options.onNavigate?.();
+
+      if (!navMeta?.isPop && typeof window !== "undefined") {
+        const hash = navMeta?.hash ?? "";
+        if (hash.length > 1) {
+          const targetEl = rootEl!.ownerDocument.getElementById(decodeParam(hash.slice(1)));
+          targetEl?.scrollIntoView?.();
+        } else if (prevPathname !== nextMatch.pathname) {
+          window.scrollTo?.(0, 0);
+        }
+      }
     };
 
     if (
@@ -677,32 +713,44 @@ export function installClientRouter(options: ClientRouterOptions): () => void {
 
   activeNavigator = async (to, navOpts = {}) => {
     if (typeof window !== "undefined") {
-      const parsed = new URL(to, window.location.origin);
+      const origin =
+        window.location.origin && window.location.origin !== "null"
+          ? window.location.origin
+          : "http://c7t.local";
+      const parsed = new URL(to, origin);
       const nextUrl = parsed.pathname + parsed.search;
-      if (
-        window.location.pathname + window.location.search !== nextUrl &&
-        window.location.protocol !== "about:"
-      ) {
+      const nextHref = nextUrl + parsed.hash;
+      const curHref = window.location.pathname + window.location.search + window.location.hash;
+      if (curHref !== nextHref && window.location.protocol !== "about:") {
         try {
-          if (navOpts.replace) window.history.replaceState(null, "", nextUrl);
-          else window.history.pushState(null, "", nextUrl);
+          if (navOpts.replace) window.history.replaceState(null, "", nextHref);
+          else window.history.pushState(null, "", nextHref);
         } catch {
           // Ignore History API security restrictions in synthetic/iframe test documents
         }
       }
-      await applyNavigation(nextUrl, navOpts.transition ?? transitions);
+      await applyNavigation(nextUrl, navOpts.transition ?? transitions, { hash: parsed.hash });
     }
   };
 
   if (typeof window !== "undefined") {
     const onPop = () => {
-      void applyNavigation(window.location.pathname + window.location.search, transitions);
+      void applyNavigation(window.location.pathname + window.location.search, transitions, {
+        hash: window.location.hash,
+        isPop: true,
+      });
+    };
+    const isNavigableAnchor = (a: HTMLAnchorElement | null): a is HTMLAnchorElement => {
+      if (!a) return false;
+      if (a.target && a.target !== "_self") return false;
+      if (a.hasAttribute("download") || a.hasAttribute("data-c7t-reload")) return false;
+      return true;
     };
     const onHoverOrFocus = (e: Event) => {
       const target = e.target;
       const el = target instanceof Element ? target : null;
       const a = el?.closest?.("a[href]") as HTMLAnchorElement | null;
-      if (!a || a.target || a.hasAttribute("download") || a.hasAttribute("data-c7t-reload")) return;
+      if (!isNavigableAnchor(a)) return;
       if (a.getAttribute("data-c7t-preload") === "off") return;
       const href = a.getAttribute("href");
       if (!href || !href.startsWith("/") || href.startsWith("//")) return;
@@ -712,9 +760,21 @@ export function installClientRouter(options: ClientRouterOptions): () => void {
       if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey)
         return;
       const a = (e.target as Element | null)?.closest?.("a[href]") as HTMLAnchorElement | null;
-      if (!a || a.target || a.hasAttribute("download") || a.hasAttribute("data-c7t-reload")) return;
+      if (!isNavigableAnchor(a)) return;
       const href = a.getAttribute("href");
       if (!href || !href.startsWith("/") || href.startsWith("//")) return;
+      const origin =
+        window.location.origin && window.location.origin !== "null"
+          ? window.location.origin
+          : "http://c7t.local";
+      const parsed = new URL(href, origin);
+      if (
+        parsed.pathname === window.location.pathname &&
+        parsed.search === window.location.search &&
+        parsed.hash
+      ) {
+        return;
+      }
       if (!matchNestedRoutes(routes, href)) return;
       e.preventDefault();
       void activeNavigator!(href, { transition: transitions });
@@ -734,6 +794,7 @@ export function installClientRouter(options: ClientRouterOptions): () => void {
 
   return () => {
     ac.abort();
+    navAbort?.abort();
     disposeFromDepth(0);
     activeNavigator = null;
   };

@@ -9,11 +9,11 @@ Write plain `let` state, `return () => (<JSX />)`, `yield*` server queries, `awa
 ## Highlights
 
 - **Dual-Protocol `server()` Callables:** Call `yield* getTasks()` in component setup (runs in-process on SSR, emits a `$ref`-deduplicated State Receipt, and revives synchronously in **0 microtasks** with **0 client refetches**) and `await addTask(text)` in event handlers (posts to `/_c7t/rpc/:hash` with Standard Schema validation & CSRF protection).
-- **Bidirectional NDJSON Server Streams:** Export `server(async function* ...)` and consume with `for await (const chunk of stream())`. Breaking out of the loop or unmounting aborts the HTTP stream and runs your backend `finally` cleanup immediately.
+- **Cancellable NDJSON Server Streams:** Export `server(async function* ...)` and consume with `for await (const chunk of stream())`. Breaking out of the loop or unmounting aborts the HTTP stream and runs your backend `finally` cleanup immediately.
 - **Persistent Nested & Pathless Group Layouts:** File-system routing (`src/routes/**`) with `<c7t-outlet>` boundaries that preserve parent layout `let` state across View Transition navigations, plus `404.tsx`, `error.tsx`, `head()`, bindable `searchParam()`, and raw HTTP webhook routes (`GET`, `POST`, etc.).
 - **Automatic Zero-JS Static Pages & Hybrid SSG:** Defaults to `csr: "auto"` (pages with 0 interactive islands automatically emit **0 `<script>` tags**; pages with `function*` islands wake lazily on interaction), cascading `prerender` & `csr` inheritance across `c7t()` config, `layout.tsx`, and routes, `<a href>` link crawling, and `__c7t.json` static receipt sidecars.
 - **Built-In Auth, Databases, Multipart Uploads, & Validated Env:** Zero-dep Web-Crypto (`HMAC-SHA256`) `createSession()` with key rotation, ORM-agnostic `defineDb()` + `--db=sqlite|postgres|d1` Drizzle scaffolding, automatic `File`/`Blob` multipart RPC uploads, and `defineEnv()` across Cloudflare Workers, Node, and Vite.
-- **5 Official Production Adapters:** Deploy to **Node.js** (`@fierst/c7t/node`), **Cloudflare Workers** (`@fierst/c7t/cloudflare`), **Vercel Build Output v3** (`@fierst/c7t/vercel`), **Bun** (`@fierst/c7t/bun`), or **Static CDNs** (`@fierst/c7t/static`).
+- **5 Official Production Adapters:** Deploy to **Node.js** (`@fierst/c7t/node`), **Bun** (`@fierst/c7t/bun`), and **Static CDNs** (`@fierst/c7t/static`), or emit **Cloudflare Workers** (`@fierst/c7t/cloudflare`) and **Vercel Build Output v3** (`@fierst/c7t/vercel`) bundles ready for staging verification.
 
 ---
 

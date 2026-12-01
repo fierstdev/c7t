@@ -38,7 +38,17 @@ function escapeScriptJson(value: unknown): string {
   return JSON.stringify(value)
     .replace(/</g, "\\u003c")
     .replace(/>/g, "\\u003e")
-    .replace(/&/g, "\\u0026");
+    .replace(/&/g, "\\u0026")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
+}
+
+const DEFAULT_MAX_RECEIPT_BYTES = 2 * 1024 * 1024;
+const receiptEncoder = new TextEncoder();
+
+export interface CreateReceiptCollectorOptions {
+  /** Maximum UTF-8 byte size for serialized receipt scripts (default: 2 MiB). */
+  maxBytes?: number;
 }
 
 function nonceAttr(nonce?: string): string {
@@ -72,9 +82,12 @@ const RESERVED_KEYS = new Set(["$undef", "$date", "$query", "$ref"]);
  * 2. Deduplicates repeated objects/arrays across components into a compact `$ref` pool.
  * 3. Emits both initial shell `<script>` and out-of-order streaming `<script>` receipt chunks.
  */
-export function createReceiptCollector(): ReceiptCollector & {
+export function createReceiptCollector(
+  options: CreateReceiptCollectorOptions = {},
+): ReceiptCollector & {
   getSnapshot(): EncodedReceiptStore;
 } {
+  const maxBytes = options.maxBytes ?? DEFAULT_MAX_RECEIPT_BYTES;
   let nextReceiptNum = 0;
   const pool: EncodedValue[] = [];
   let flushedPoolCursor = 0;
@@ -84,29 +97,78 @@ export function createReceiptCollector(): ReceiptCollector & {
   const flushedReceipts = new Set<string>();
   const memoCache = new Map<string, unknown>();
 
-  function encodeRaw(val: unknown, topLevelStep = false): EncodedValue {
+  function assertSizeWithinLimit(serializedPayload: string): void {
+    const bytes = receiptEncoder.encode(serializedPayload).byteLength;
+    if (bytes > maxBytes) {
+      throw new RangeError(
+        `[c7t receipts] State Receipt payload (${bytes} bytes) exceeded maxBytes (${maxBytes}). Paginate data or omit oversized payloads from initial SSR.`,
+      );
+    }
+  }
+
+  function encodeRaw(
+    val: unknown,
+    topLevelStep = false,
+    ancestors = new Set<object>(),
+    path = "$",
+    allowErrorInstance = false,
+  ): EncodedValue {
     if (val === undefined) return { $undef: 1 };
     if (val === null || typeof val === "boolean" || typeof val === "string") return val;
     if (typeof val === "number") return Number.isFinite(val) ? val : null;
+    if (typeof val === "bigint" || typeof val === "symbol" || typeof val === "function") {
+      throw new TypeError(
+        `[c7t receipts] Unsupported type "${typeof val}" in State Receipt at "${path}".`,
+      );
+    }
     if (val instanceof Date) return { $date: val.toISOString() };
     if (val instanceof URLSearchParams) return { $query: val.toString() };
 
     if (typeof val === "object") {
+      if (ancestors.has(val)) {
+        throw new TypeError(`[c7t receipts] Cannot serialize cyclic value at "${path}".`);
+      }
+
       const existingIdx = objToPoolIdx.get(val);
       if (existingIdx !== undefined) {
         return { $ref: existingIdx };
       }
 
-      let encoded: EncodedValue;
-      if (Array.isArray(val)) {
-        encoded = val.map((item) => encodeRaw(item, false));
-      } else {
-        const out: Record<string, EncodedValue> = {};
-        for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
-          const safeKey = RESERVED_KEYS.has(k) ? `$lit:${k}` : k;
-          out[safeKey] = encodeRaw(v, false);
+      const isArr = Array.isArray(val);
+      if (!isArr) {
+        const proto = Object.getPrototypeOf(val);
+        if (proto !== null && proto !== Object.prototype) {
+          if (allowErrorInstance && val instanceof Error) {
+            return {
+              name: val.name,
+              message: val.message,
+            };
+          }
+          const ctorName =
+            (proto as { constructor?: { name?: string } })?.constructor?.name || "Object";
+          throw new TypeError(
+            `[c7t receipts] Unsupported class instance "${ctorName}" in State Receipt at "${path}". Serialize plain data only.`,
+          );
         }
-        encoded = out;
+      }
+
+      ancestors.add(val);
+      let encoded: EncodedValue;
+      try {
+        if (isArr) {
+          encoded = val.map((item, idx) =>
+            encodeRaw(item, false, ancestors, `${path}[${idx}]`, allowErrorInstance),
+          );
+        } else {
+          const out: Record<string, EncodedValue> = {};
+          for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+            const safeKey = RESERVED_KEYS.has(k) ? `$lit:${k}` : k;
+            out[safeKey] = encodeRaw(v, false, ancestors, `${path}.${k}`, allowErrorInstance);
+          }
+          encoded = out;
+        }
+      } finally {
+        ancestors.delete(val);
       }
 
       // Deduplicate top-level step payloads and repeated structural values in the pool
@@ -134,9 +196,9 @@ export function createReceiptCollector(): ReceiptCollector & {
   function encodeEntry(entry: ClaimReceipt): EncodedReceiptEntry {
     const s: EncodedStep[] = entry.steps.map((step) => {
       if ("error" in step && step.error !== undefined) {
-        return { i: step.id, e: encodeRaw(step.error, false) };
+        return { i: step.id, e: encodeRaw(step.error, false, new Set(), `$.${step.id}`, true) };
       }
-      return { i: step.id, v: encodeRaw(step.value, true) };
+      return { i: step.id, v: encodeRaw(step.value, true, new Set(), `$.${step.id}`, false) };
     });
     return entry.skipYields ? { s, y: entry.skipYields } : { s };
   }
@@ -178,7 +240,9 @@ export function createReceiptCollector(): ReceiptCollector & {
       flushedPoolCursor = pool.length;
       if (count === 0 && initialPool.length === 0) return "";
       const payload: EncodedReceiptStore = { p: initialPool, r: initialR };
-      return `<script id="__C7T_RECEIPTS__"${nonceAttr(nonce)}>window.__C7T_R=${escapeScriptJson(payload)};</script>`;
+      const encodedPayload = escapeScriptJson(payload);
+      assertSizeWithinLimit(encodedPayload);
+      return `<script id="__C7T_RECEIPTS__"${nonceAttr(nonce)}>window.__C7T_R=${encodedPayload};</script>`;
     },
 
     emitStreamScript(rid: string, entry: ClaimReceipt, nonce?: string): string {
@@ -195,11 +259,13 @@ export function createReceiptCollector(): ReceiptCollector & {
       for (let i = 0; i < newPoolSlice.length; i++) {
         poolAssignJs += `s.p[${startIdx + i}]=${escapeScriptJson(newPoolSlice[i])};`;
       }
+      const serializedEntry = escapeScriptJson(encodedEntry);
+      assertSizeWithinLimit(poolAssignJs + serializedEntry);
       return (
         `<script${nonceAttr(nonce)}>(function(w){` +
         `var s=w.__C7T_R||(w.__C7T_R={p:[],r:{}});` +
         `${poolAssignJs}` +
-        `s.r[${escapeScriptJson(rid)}]=${escapeScriptJson(encodedEntry)};` +
+        `s.r[${escapeScriptJson(rid)}]=${serializedEntry};` +
         `var c=document.currentScript;if(c)c.remove();` +
         `})(window)</script>`
       );
@@ -225,9 +291,15 @@ export function createReceiptDecoder(getStore?: () => EncodedReceiptStore | unde
     return undefined;
   }
 
-  function decodeVal(val: EncodedValue, pool: EncodedValue[]): unknown {
+  const MALFORMED_RECEIPT = Symbol("c7t.malformedReceipt");
+
+  function decodeVal(
+    val: EncodedValue,
+    pool: EncodedValue[],
+    visitingRefs = new Set<number>(),
+  ): unknown {
     if (val === null || typeof val !== "object") return val;
-    if (Array.isArray(val)) return val.map((item) => decodeVal(item, pool));
+    if (Array.isArray(val)) return val.map((item) => decodeVal(item, pool, visitingRefs));
 
     if ("$undef" in val && val.$undef === 1 && Object.keys(val).length === 1) return undefined;
     if ("$date" in val && typeof val.$date === "string" && Object.keys(val).length === 1) {
@@ -238,16 +310,24 @@ export function createReceiptDecoder(getStore?: () => EncodedReceiptStore | unde
     }
     if ("$ref" in val && typeof val.$ref === "number" && Object.keys(val).length === 1) {
       const idx = val.$ref;
+      if (!Number.isInteger(idx) || idx < 0 || idx >= pool.length || visitingRefs.has(idx)) {
+        throw MALFORMED_RECEIPT;
+      }
       if (decodedPool.has(idx)) return decodedPool.get(idx);
-      const decoded = decodeVal(pool[idx], pool);
-      decodedPool.set(idx, decoded);
-      return decoded;
+      visitingRefs.add(idx);
+      try {
+        const decoded = decodeVal(pool[idx], pool, visitingRefs);
+        decodedPool.set(idx, decoded);
+        return decoded;
+      } finally {
+        visitingRefs.delete(idx);
+      }
     }
 
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(val)) {
       const realKey = k.startsWith("$lit:") ? k.slice(5) : k;
-      out[realKey] = decodeVal(v, pool);
+      out[realKey] = decodeVal(v, pool, visitingRefs);
     }
     return out;
   }
@@ -256,18 +336,38 @@ export function createReceiptDecoder(getStore?: () => EncodedReceiptStore | unde
     const rid = el.getAttribute("data-blokd-rid");
     if (!rid) return undefined;
     const store = resolveStore();
-    if (!store || !store.r || !(rid in store.r)) return undefined;
+    if (
+      !store ||
+      typeof store !== "object" ||
+      !Array.isArray(store.p) ||
+      !store.r ||
+      typeof store.r !== "object" ||
+      !(rid in store.r)
+    ) {
+      return undefined;
+    }
     const rawEntry = store.r[rid];
     delete store.r[rid];
+    if (!rawEntry || typeof rawEntry !== "object" || !Array.isArray(rawEntry.s)) {
+      return undefined;
+    }
 
-    const steps: RecordedStepResult[] = rawEntry.s.map((s) => {
-      if ("e" in s) {
-        return { id: s.i, error: decodeVal(s.e, store.p) };
+    try {
+      const steps: RecordedStepResult[] = [];
+      for (const s of rawEntry.s) {
+        if (!s || typeof s !== "object" || typeof s.i !== "string") {
+          return undefined;
+        }
+        if ("e" in s) {
+          steps.push({ id: s.i, error: decodeVal(s.e, store.p) });
+        } else {
+          steps.push({ id: s.i, value: decodeVal(s.v, store.p) });
+        }
       }
-      return { id: s.i, value: decodeVal(s.v, store.p) };
-    });
-
-    return rawEntry.y ? { steps, skipYields: rawEntry.y } : { steps };
+      return rawEntry.y ? { steps, skipYields: rawEntry.y } : { steps };
+    } catch {
+      return undefined;
+    }
   };
 }
 

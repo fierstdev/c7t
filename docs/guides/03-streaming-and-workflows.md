@@ -36,12 +36,12 @@ export async function* AnalyticsWidget(props: { orgId: string }) {
 
 ---
 
-## 2. Bidirectional NDJSON Server Streams (`server(async function* ...)`)
+## 2. Cancellable NDJSON Server Streams (`server(async function* ...)`)
 
 Need to stream LLM tokens, CSV import progress, build logs, or live ticker updates from your server? Pass an **`async function*`** to `server(...)` (or export `async function*` from `*.server.ts`):
 
-- **Wire Protocol:** Streams `application/x-ndjson` frames over standard HTTP `fetch()` (works through every CDN, corporate proxy, Cloudflare Worker, and Vercel Function without WebSockets).
-- **Zero Manual `ctx.refresh()`:** Each `yield` frame received by `for await` on the client automatically schedules a compiled DOM slot patch on the calling component!
+- **Wire Protocol:** Streams one-way server-to-client `application/x-ndjson` frames over standard HTTP `POST` + `fetch()` (working through CDNs, reverse proxies, Cloudflare Workers, and Node without WebSockets).
+- **Automatic Client Refresh (`function*` vs `async function*`):** Inside a synchronous `function*` setup view component, DOM event handlers trigger automatic slot patching when each `await` / `for await` tick completes (`ctx.refresh()` is only needed for external timer/subscription callbacks). Inside `async function*` components waiting on `for await (props of ctx)` or background tasks, return `() => (<JSX />)` for interactive slots or mutate locals before yielding.
 - **End-to-End Cancellation Teardown:** If the user clicks a "Cancel" button (`break`), navigates away, or closes the browser tab, `c7t` aborts the `fetch()` request, Hono aborts `req.signal`, and `c7t` invokes `gen.return()` on the backend generator—running your server's `finally` block immediately to release database cursors or upstream AI streams!
 
 ### Real-World Example: Cancellable AI Assistant Stream

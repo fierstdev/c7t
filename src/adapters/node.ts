@@ -31,6 +31,8 @@ export interface NodeAdapterOptions {
   hostname?: string;
   /** Directory containing built static client assets & prerendered SSG files (default: `'dist/client'`) */
   clientDir?: string;
+  /** Trust `X-Forwarded-Proto` and `X-Forwarded-Host` headers behind reverse proxies (defaults to `process.env.TRUST_PROXY === "1" || "true"`). */
+  trustProxy?: boolean;
   /** Callback fired once the server starts listening */
   onListen?: (info: { port: number; hostname: string }) => void;
 }
@@ -76,10 +78,12 @@ export function nodeAdapter(options: NodeAdapterOptions = {}) {
  */
 export function createNodeHandler(
   app: { fetch(req: Request): Response | Promise<Response> },
-  options: Pick<NodeAdapterOptions, "clientDir"> = {},
+  options: Pick<NodeAdapterOptions, "clientDir" | "trustProxy"> = {},
 ) {
   const absClientDir = resolve(process.cwd(), options.clientDir ?? "dist/client");
   const hasClientDir = existsSync(absClientDir);
+  const trustProxy =
+    options.trustProxy ?? (process.env.TRUST_PROXY === "1" || process.env.TRUST_PROXY === "true");
 
   return async (nodeReq: any, nodeRes: any) => {
     const method: string = nodeReq.method || "GET";
@@ -112,8 +116,25 @@ export function createNodeHandler(
     }
 
     // 2. Dynamic Hono SSR & Streaming RPCs
-    const protocol = nodeReq.socket?.encrypted ? "https" : "http";
-    const host = nodeReq.headers.host || "localhost";
+    let protocol = nodeReq.socket?.encrypted ? "https" : "http";
+    let host = nodeReq.headers.host || "localhost";
+    if (trustProxy) {
+      const fwdProtoRaw = nodeReq.headers["x-forwarded-proto"];
+      const fwdProto = (Array.isArray(fwdProtoRaw) ? fwdProtoRaw[0] : (fwdProtoRaw ?? ""))
+        .split(",")[0]
+        .trim()
+        .toLowerCase();
+      if (fwdProto === "https" || fwdProto === "http") {
+        protocol = fwdProto;
+      }
+      const fwdHostRaw = nodeReq.headers["x-forwarded-host"];
+      const fwdHost = (Array.isArray(fwdHostRaw) ? fwdHostRaw[0] : (fwdHostRaw ?? ""))
+        .split(",")[0]
+        .trim();
+      if (fwdHost && !/[\r\n/@\\]/.test(fwdHost)) {
+        host = fwdHost;
+      }
+    }
     const fullUrl = `${protocol}://${host}${rawUrl}`;
     const hasBody = method !== "GET" && method !== "HEAD";
 

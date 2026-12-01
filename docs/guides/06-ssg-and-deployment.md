@@ -133,7 +133,7 @@ Configure your target adapter in `vite.config.ts` (or override on the CLI via `c
 
 ### A. Node.js (`@fierst/c7t/node` — Default)
 
-Builds a standalone, zero-dependency Node HTTP server (`dist/server/start.mjs`) that serves `dist/client` with `Cache-Control: public, max-age=31536000, immutable` on `/assets/*` and streams SSR + NDJSON RPCs:
+Builds a standalone, zero-dependency Node HTTP server (`dist/server/start.mjs`) with graceful `SIGTERM`/`SIGINT` shutdown that serves `dist/client` with `Cache-Control: public, max-age=31536000, immutable` on `/assets/*` and streams SSR + NDJSON RPCs (pass `trustProxy: true` or set `TRUST_PROXY=1` when deployed behind a TLS-terminating reverse proxy):
 
 ```ts
 // vite.config.ts
@@ -142,7 +142,7 @@ import c7t from "@fierst/c7t/vite";
 import { nodeAdapter } from "@fierst/c7t/node";
 
 export default defineConfig({
-  plugins: [c7t({ adapter: nodeAdapter({ port: 3000 }) })],
+  plugins: [c7t({ adapter: nodeAdapter({ port: 3000, trustProxy: true }) })],
 });
 ```
 
@@ -155,7 +155,7 @@ PORT=8080 node dist/server/start.mjs
 
 ### B. Cloudflare Workers (`@fierst/c7t/cloudflare`)
 
-Emits `dist/worker.mjs` + `dist/client` static assets wired through Cloudflare Workers Static Assets (`env.ASSETS`) before falling through to edge SSR and streaming RPCs:
+Emits `dist/worker.mjs` + `dist/client` static assets wired through Cloudflare Workers Static Assets (`env.ASSETS`) before falling through to edge SSR and streaming RPCs (verified locally against `dist/worker.mjs` + mock `ASSETS`/D1 bindings; validate on a staging Worker with your target Wrangler bindings before production cutover):
 
 ```ts
 // vite.config.ts
@@ -185,7 +185,7 @@ Minimal `wrangler.jsonc`:
 
 ### C. Vercel (`@fierst/c7t/vercel` — Build Output API v3)
 
-Emits a ready-to-deploy `.vercel/output` directory (`config.json` v3 + `static/` CDN assets/SSG sidecars + `functions/index.func` Web `fetch` handler):
+Emits a `.vercel/output` directory (`config.json` v3 + `static/` CDN assets/SSG sidecars + `functions/index.func` Web `fetch` handler; verified locally via Build Output v3 execution — validate with a staging `vercel deploy --prebuilt` preview before production cutover):
 
 ```ts
 // vite.config.ts
@@ -226,7 +226,7 @@ Run with `c7t build && bun dist/server/start.bun.mjs`.
 
 ### E. Pure Static Site Hosting (`@fierst/c7t/static`)
 
-Prerenders every route (`mode: "all"`), crawls internal links, writes `__c7t.json` SPA sidecars, generates `dist/client/404.html` from `src/routes/404.tsx`, and removes `dist/server`—ready for GitHub Pages, Cloudflare Pages, Netlify, or S3:
+Prerenders every route (`mode: "all"`), crawls internal links, writes `__c7t.json` SPA sidecars, generates `dist/client/404.html` from `src/routes/404.tsx`, and removes `dist/server`—ready for GitHub Pages, Cloudflare Pages, Netlify, or S3. `buildStaticSite()` fails the build immediately if any route sets `prerender = false`, exports mutating HTTP handlers (`POST`/`PUT`/`PATCH`/`DELETE`), or defines un-prerendered dynamic `[param]` routes that match zero crawled URLs:
 
 ```ts
 // vite.config.ts

@@ -22,9 +22,19 @@ export interface DiscoveredRpc {
   readonly isStream: boolean;
 }
 
+export interface SourceMapPayload {
+  readonly version: 3;
+  readonly file: string;
+  readonly sources: readonly string[];
+  readonly sourcesContent: readonly string[];
+  readonly names: readonly string[];
+  readonly mappings: string;
+}
+
 export interface CompileC7tResult {
   readonly code: string;
   readonly rpcs: readonly DiscoveredRpc[];
+  readonly map: SourceMapPayload;
 }
 
 export function computeRpcId(
@@ -88,18 +98,163 @@ interface TextEdit {
   replacement: string;
 }
 
-function applyEdits(source: string, edits: readonly TextEdit[]): string {
-  if (edits.length === 0) return source;
-  const sorted = [...edits].sort((a, b) => a.start - b.start || a.end - b.end);
+function computeLineStarts(text: string): number[] {
+  const starts = [0];
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) === 10) starts.push(i + 1);
+  }
+  return starts;
+}
+
+function offsetToLineCol(starts: readonly number[], offset: number): [number, number] {
+  let lo = 0;
+  let hi = starts.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (starts[mid] <= offset) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  const line = Math.max(0, hi);
+  return [line, offset - starts[line]];
+}
+
+const VLQ_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+function encodeVlq(value: number): string {
+  let v = value < 0 ? (-value << 1) + 1 : value << 1;
   let out = "";
+  do {
+    let digit = v & 31;
+    v >>>= 5;
+    if (v > 0) digit |= 32;
+    out += VLQ_CHARS[digit];
+  } while (v > 0);
+  return out;
+}
+
+function countLinesAndLastCol(text: string): [number, number] {
+  let lines = 0;
+  let lastNl = -1;
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) === 10) {
+      lines++;
+      lastNl = i;
+    }
+  }
+  return [lines, text.length - lastNl - 1];
+}
+
+function applyEditsWithMap(
+  source: string,
+  edits: readonly TextEdit[],
+  sourceFile: string,
+  header = "",
+  footer = "",
+): { code: string; map: SourceMapPayload } {
+  const sorted = [...edits].sort((a, b) => a.start - b.start || a.end - b.end);
+  const srcStarts = computeLineStarts(source);
+
+  const mappingsByLine: string[][] = [[]];
+  let prevOutCol = 0;
+  let prevSrcLine = 0;
+  let prevSrcCol = 0;
+  let outCol = 0;
+
+  const pushNewLine = () => {
+    mappingsByLine.push([]);
+    outCol = 0;
+    prevOutCol = 0;
+  };
+
+  const emitUnmapped = (text: string) => {
+    for (let i = 0; i < text.length; i++) {
+      if (text.charCodeAt(i) === 10) pushNewLine();
+      else outCol++;
+    }
+  };
+
+  const emitAnchor = (genCol: number, srcLine: number, srcCol: number) => {
+    const seg =
+      encodeVlq(genCol - prevOutCol) +
+      encodeVlq(0) +
+      encodeVlq(srcLine - prevSrcLine) +
+      encodeVlq(srcCol - prevSrcCol);
+    mappingsByLine[mappingsByLine.length - 1].push(seg);
+    prevOutCol = genCol;
+    prevSrcLine = srcLine;
+    prevSrcCol = srcCol;
+  };
+
+  const emitUnchanged = (startOffset: number, endOffset: number) => {
+    if (endOffset <= startOffset) return;
+    let [srcLine, srcCol] = offsetToLineCol(srcStarts, startOffset);
+    emitAnchor(outCol, srcLine, srcCol);
+    for (let i = startOffset; i < endOffset; i++) {
+      const ch = source.charCodeAt(i);
+      if (ch === 10) {
+        pushNewLine();
+        srcLine++;
+        srcCol = 0;
+        if (i + 1 < endOffset) {
+          emitAnchor(0, srcLine, 0);
+        }
+      } else {
+        outCol++;
+        srcCol++;
+        if (ch === 32 || ch === 9 || ch === 40 || ch === 46 || ch === 59 || ch === 61) {
+          if (i + 1 < endOffset && source.charCodeAt(i + 1) !== 10) {
+            emitAnchor(outCol, srcLine, srcCol);
+          }
+        }
+      }
+    }
+  };
+
+  emitUnmapped(header);
+  let out = header;
   let cursor = 0;
+
   for (const edit of sorted) {
     if (edit.start < cursor) continue;
-    out += source.slice(cursor, edit.start) + edit.replacement;
+    emitUnchanged(cursor, edit.start);
+    out += source.slice(cursor, edit.start);
+
+    const [origLine, origCol] = offsetToLineCol(srcStarts, edit.start);
+    emitAnchor(outCol, origLine, origCol);
+    emitUnmapped(edit.replacement);
+    out += edit.replacement;
     cursor = edit.end;
   }
+
+  emitUnchanged(cursor, source.length);
   out += source.slice(cursor);
-  return out;
+  emitUnmapped(footer);
+  out += footer;
+
+  const mappings = mappingsByLine.map((segs) => segs.join(",")).join(";");
+  return {
+    code: out,
+    map: {
+      version: 3,
+      file: sourceFile,
+      sources: [sourceFile],
+      sourcesContent: [source],
+      names: [],
+      mappings,
+    },
+  };
+}
+
+function buildStubMap(source: string, generatedCode: string, sourceFile: string): SourceMapPayload {
+  const [lineCount] = countLinesAndLastCol(generatedCode);
+  return {
+    version: 3,
+    file: sourceFile,
+    sources: [sourceFile],
+    sourcesContent: [source],
+    names: [],
+    mappings: lineCount > 0 ? ";".repeat(lineCount) : "",
+  };
 }
 
 /**
@@ -130,6 +285,7 @@ export function compileC7tModule(
   // ---------------------------------------------------------------------------
   if (isServerFile) {
     const rpcs: DiscoveredRpc[] = [];
+    const clientReExports: string[] = [];
     const serverEdits: TextEdit[] = [];
     const serverFooterRegistrations: string[] = [];
 
@@ -153,8 +309,61 @@ export function compileC7tModule(
 
     let idx = 0;
     for (const stmt of program.body) {
+      if (stmt.type === "ExportDefaultDeclaration") {
+        if ((stmt as any).exportKind === "type") continue;
+        const decl = unwrapExpr(stmt.declaration as Node);
+        const isFn =
+          decl?.type === "FunctionDeclaration" ||
+          decl?.type === "FunctionExpression" ||
+          decl?.type === "ArrowFunctionExpression" ||
+          (decl?.type === "CallExpression" &&
+            decl.callee.type === "Identifier" &&
+            serverHelperLocals.has(decl.callee.name));
+        if (!isFn) {
+          throw new Error(
+            `[c7t] "${cleanUrl}" cannot export non-function value "default" from a *.server.ts module. Keep secrets module-private and export only server functions.`,
+          );
+        }
+        const id = computeRpcId(cleanUrl, "default", idx++, hashIds);
+        const isStream = isGeneratorFnNode(decl);
+        rpcs.push({ name: "default", id, isStream });
+        if (options.ssr && decl) {
+          const origCode = code.slice(stmt.declaration.start, stmt.declaration.end);
+          serverEdits.push({
+            start: stmt.start,
+            end: stmt.end,
+            replacement: `export default __c7tReg(${JSON.stringify(id)}, ${origCode});`,
+          });
+        }
+        continue;
+      }
+
+      if (stmt.type === "ExportAllDeclaration") {
+        if (stmt.exportKind === "type") continue;
+        const fromSource = stmt.source.value;
+        if (!/\.server(\.[a-z]+)?$/.test(fromSource)) {
+          throw new Error(
+            `[c7t] "${cleanUrl}" cannot re-export non-server module "${fromSource}" via \`export *\` in *.server.ts.`,
+          );
+        }
+        clientReExports.push(`export * from ${code.slice(stmt.source.start, stmt.source.end)};`);
+        continue;
+      }
+
       if (stmt.type !== "ExportNamedDeclaration" || stmt.exportKind === "type") continue;
       const decl = stmt.declaration;
+
+      // Re-exports (`export { a, b as c } from "./other.server"`)
+      if (!decl && stmt.source) {
+        const runtimeSpecs = stmt.specifiers.filter((s) => (s as any).exportKind !== "type");
+        if (runtimeSpecs.length > 0) {
+          const specList = runtimeSpecs.map((s) => code.slice(s.start, s.end)).join(", ");
+          clientReExports.push(
+            `export { ${specList} } from ${code.slice(stmt.source.start, stmt.source.end)};`,
+          );
+        }
+        continue;
+      }
 
       // 1. `export async function getTasks(...) { ... }` or `export async function* importCsv(...) { ... }`
       if (decl?.type === "FunctionDeclaration" && decl.id) {
@@ -165,7 +374,6 @@ export function compileC7tModule(
 
         if (options.ssr) {
           const internalName = `__c7t_orig_${exportName}`;
-          // Strip `export ` prefix, rename internal declaration, and export registered wrapper
           serverEdits.push({
             start: stmt.start,
             end: decl.start,
@@ -181,6 +389,13 @@ export function compileC7tModule(
           );
         }
         continue;
+      }
+
+      if (decl?.type === "ClassDeclaration") {
+        const className = decl.id?.name ?? "class";
+        throw new Error(
+          `[c7t] "${cleanUrl}" cannot export class "${className}" from a *.server.ts module. Export only server functions.`,
+        );
       }
 
       // 2. `export const createTask = server(Schema, async (...) => ...)` or `export const fn = async (...) => ...`
@@ -224,6 +439,14 @@ export function compileC7tModule(
                 replacement: `__c7tReg(${JSON.stringify(id)}, ${code.slice(item.init.start, item.init.end)})`,
               });
             }
+          } else if (init.type === "CallExpression" && !isGeneratorFnNode(init)) {
+            // Allow server-only factory exports (`createSession(...)`, `defineDb(...)`, schemas) in `*.server.ts`;
+            // keep intact for SSR/server imports and omit completely from client RPC stubs!
+            continue;
+          } else {
+            throw new Error(
+              `[c7t] "${cleanUrl}" cannot export non-function value "${exportName}" from a *.server.ts module. Keep secrets module-private and export only server functions.`,
+            );
           }
         }
       }
@@ -240,22 +463,29 @@ export function compileC7tModule(
       if (specifiers.length > 0) {
         lines.push(`import { ${specifiers.join(", ")} } from '@fierst/c7t/client';`);
       }
+      for (const reExportLine of clientReExports) {
+        lines.push(reExportLine);
+      }
       for (const rpc of rpcs) {
         const helper = rpc.isStream ? "__c7tStream" : "__c7tRpc";
-        lines.push(`export const ${rpc.name} = ${helper}(${JSON.stringify(rpc.id)});`);
+        if (rpc.name === "default") {
+          lines.push(`export default ${helper}(${JSON.stringify(rpc.id)});`);
+        } else {
+          lines.push(`export const ${rpc.name} = ${helper}(${JSON.stringify(rpc.id)});`);
+        }
       }
-      return { code: lines.join("\n") + "\n", rpcs };
+      const clientCode = lines.join("\n") + "\n";
+      return { code: clientCode, rpcs, map: buildStubMap(code, clientCode, cleanUrl) };
     }
 
     if (rpcs.length === 0) return null;
-    const transformed = applyEdits(code, serverEdits);
-    const out =
-      `import { registerServerFn as __c7tReg } from '@fierst/c7t/server';\n` +
-      transformed +
-      (serverFooterRegistrations.length > 0
+    const header = `import { registerServerFn as __c7tReg } from '@fierst/c7t/server';\n`;
+    const footer =
+      serverFooterRegistrations.length > 0
         ? "\n" + serverFooterRegistrations.join("\n") + "\n"
-        : "");
-    return { code: out, rpcs };
+        : "";
+    const out = applyEditsWithMap(code, serverEdits, cleanUrl, header, footer);
+    return { code: out.code, rpcs, map: out.map };
   }
 
   // ---------------------------------------------------------------------------
@@ -399,10 +629,13 @@ export function compileC7tModule(
         replacement: `__c7tReg(${JSON.stringify(c.id)}, `,
       };
     });
-    const out =
-      `import { registerServerFn as __c7tReg } from '@fierst/c7t/server';\n` +
-      applyEdits(code, edits);
-    return { code: out, rpcs };
+    const out = applyEditsWithMap(
+      code,
+      edits,
+      cleanUrl,
+      `import { registerServerFn as __c7tReg } from '@fierst/c7t/server';\n`,
+    );
+    return { code: out.code, rpcs, map: out.map };
   }
 
   // Client Build for Colocated File:
@@ -543,9 +776,11 @@ export function compileC7tModule(
     clientSpecs.length > 0
       ? `import { ${clientSpecs.join(", ")} } from '@fierst/c7t/client';\n`
       : "";
+  const out = applyEditsWithMap(code, edits, cleanUrl, header);
   return {
-    code: header + applyEdits(code, edits),
+    code: out.code,
     rpcs,
+    map: out.map,
   };
 }
 
@@ -1000,8 +1235,7 @@ export function c7t(options: C7tPluginOptions = {}): any[] {
       if (!/\.(tsx|ts|jsx|js|mts|mjs)$/.test(cleanId) || cleanId.endsWith(".d.ts")) return null;
 
       const ssr = Boolean(transformOpts?.ssr);
-      let workingCode = code;
-      let autoWiredRoutes = false;
+      let autoWireHeader = "";
 
       // Auto-wire discovered `src/routes/**` into user SSR server entries importing `createServer`
       // (skipping test files that construct isolated programmatic servers)
@@ -1009,7 +1243,7 @@ export function c7t(options: C7tPluginOptions = {}): any[] {
       if (
         ssr &&
         !isTestFile &&
-        importsCreateServerFromC7t(workingCode, cleanId) &&
+        importsCreateServerFromC7t(code, cleanId) &&
         existsSync(join(rootDir || process.cwd(), routesDirRel))
       ) {
         const revivalTarget = isBuild ? null : devClientRevivalUrl;
@@ -1018,23 +1252,33 @@ export function c7t(options: C7tPluginOptions = {}): any[] {
         const { manifest: prodManifest, styles: prodStyles } = isBuild
           ? resolveProdBuildAssets()
           : { manifest: null, styles: [] };
-        workingCode =
+        autoWireHeader =
           `import { routeEntries as __c7tAutoRoutes } from ${JSON.stringify(virtualRoutesId)};\n` +
           `import { _setDefaultRoutes as __c7tSetDefaultRoutes } from '@fierst/c7t/server';\n` +
-          `__c7tSetDefaultRoutes(__c7tAutoRoutes, ${JSON.stringify(revivalTarget)}, ${JSON.stringify(prodManifest)}, ${JSON.stringify(prodStyles)}, ${JSON.stringify(routeDefaults)}, ${JSON.stringify(islandsTarget)});\n` +
-          workingCode;
-        autoWiredRoutes = true;
+          `__c7tSetDefaultRoutes(__c7tAutoRoutes, ${JSON.stringify(revivalTarget)}, ${JSON.stringify(prodManifest)}, ${JSON.stringify(prodStyles)}, ${JSON.stringify(routeDefaults)}, ${JSON.stringify(islandsTarget)});\n`;
       }
 
-      const result = compileC7tModule(workingCode, {
-        moduleUrl: toRelUrl(cleanId),
+      const relUrl = toRelUrl(cleanId);
+      const result = compileC7tModule(code, {
+        moduleUrl: relUrl,
         ssr,
         hashIds: options.hashIds ?? isBuild,
       });
       if (!result) {
-        return autoWiredRoutes ? { code: workingCode, map: null } : null;
+        if (!autoWireHeader) return null;
+        const out = applyEditsWithMap(code, [], relUrl, autoWireHeader);
+        return { code: out.code, map: out.map };
       }
-      return { code: result.code, map: null };
+      if (!autoWireHeader) {
+        return { code: result.code, map: result.map };
+      }
+      return {
+        code: autoWireHeader + result.code,
+        map: {
+          ...result.map,
+          mappings: ";;;" + result.map.mappings,
+        },
+      };
     },
     configureServer(viteServer: any) {
       if (!options.serverEntry && viteServer.config?.mode === "test") return;
@@ -1199,11 +1443,17 @@ export function c7t(options: C7tPluginOptions = {}): any[] {
         }
       }
 
-      if (blokdAsset && blokdAsset.type === "asset") {
-        blokdAsset.source = JSON.stringify(manifest, null, 2) + "\n";
+      styles.sort();
+      const sortedManifest: Record<string, string> = {};
+      for (const k of Object.keys(manifest).sort()) {
+        sortedManifest[k] = manifest[k];
       }
 
-      const payload: C7tBuildManifestFile = { manifest, styles };
+      if (blokdAsset && blokdAsset.type === "asset") {
+        blokdAsset.source = JSON.stringify(sortedManifest, null, 2) + "\n";
+      }
+
+      const payload: C7tBuildManifestFile = { manifest: sortedManifest, styles };
       this.emitFile({
         type: "asset",
         fileName: "c7t-manifest.json",
