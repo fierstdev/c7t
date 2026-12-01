@@ -1,7 +1,8 @@
 // @fierst/c7t/ssg — Static Site Generation (SSG), Hybrid Prerendering, Link Crawler, & `__c7t.json` Sidecars
 
+import { statSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { EncodedReceiptStore } from "./receipts.ts";
 import {
   buildRoutes,
@@ -152,6 +153,30 @@ function routeFileToUrlPattern(file: string): { pattern: string; isDynamic: bool
   };
 }
 
+function hasExistingStaticFile(outDir: string, pathname: string): boolean {
+  const absOut = resolve(outDir);
+  const cleanRel = pathname.replace(/^\/+/, "");
+  let decodedRel = cleanRel;
+  try {
+    decodedRel = cleanRel
+      .split("/")
+      .filter(Boolean)
+      .map((seg) => decodeURIComponent(seg))
+      .join("/");
+  } catch {
+    return false;
+  }
+  if (!decodedRel) return false;
+  const target = resolve(absOut, decodedRel);
+  const rel = relative(absOut, target);
+  if (!rel || isAbsolute(rel) || rel === ".." || rel.startsWith(`..${sep}`)) {
+    return false;
+  }
+  if (statSync(target, { throwIfNoEntry: false })?.isFile()) return true;
+  const indexTarget = resolve(target, "index.html");
+  return Boolean(statSync(indexTarget, { throwIfNoEntry: false })?.isFile());
+}
+
 /**
  * Prerender static & hybrid routes to disk (`index.html`, `__c7t.json` receipt sidecars, and non-HTML endpoints).
  */
@@ -257,6 +282,9 @@ export async function prerenderApp(options: PrerenderOptions): Promise<Prerender
     });
 
     if (res.status === 404) {
+      if (hasExistingStaticFile(options.outDir, pathname)) {
+        continue;
+      }
       const msg = `[c7t SSG] Broken route "${pathname}"${referrer ? ` (linked from "${referrer}")` : ""} returned HTTP 404.`;
       if (onBrokenLink === "error") {
         throw new Error(msg);

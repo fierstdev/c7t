@@ -4,6 +4,14 @@ All notable changes to **`@fierst/c7t` ("Construct")** are documented in this fi
 
 ---
 
+## [1.0.3] - 2026-11-30
+
+### Fixed
+
+- **SSG Static Asset Link Crawling (`@fierst/c7t/ssg`):** Recognize static files already emitted into `outDir` (`public/*` -> `dist/client/*`, such as `/llms.txt`) during internal `<a href>` link crawling instead of reporting false `404` broken-route errors.
+
+---
+
 ## [1.0.2] - 2026-11-30
 
 ### Fixed

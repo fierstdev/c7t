@@ -118,8 +118,27 @@ describe("@fierst/c7t/ssg — Static Site Generation, Sidecars, Link Crawler, & 
     expect(xml).toContain("<loc>https://example.com/</loc>");
   });
 
-  it("detects broken internal <a href> links at build time", async () => {
+  it("detects broken internal <a href> links at build time while allowing static files in outDir", async () => {
     const outDir = await makeOutDir();
+    const { writeFile: writeFs } = await import("node:fs/promises");
+    await writeFs(join(outDir, "llms.txt"), "# Handbook\n", "utf-8");
+
+    const okRoutes: RouteModuleEntry[] = [
+      {
+        file: "index.tsx",
+        prerender: true,
+        component: () => <a href="/llms.txt">Handbook</a>,
+      },
+    ];
+    const okApp = createServer({ routes: okRoutes });
+    const okRes = await prerenderApp({
+      app: okApp,
+      routes: okRoutes,
+      outDir,
+      onBrokenLink: "error",
+    });
+    expect(okRes.pages).toEqual(["/"]);
+
     const routes: RouteModuleEntry[] = [
       {
         file: "index.tsx",
