@@ -52,6 +52,9 @@ jobs:
       - name: Format, Lint & TypeScript Check
         run: vp check
 
+      - name: Pack Library (ESM + .d.mts)
+        run: vp pack
+
       - name: Node Unit Tests
         run: vp test --project=node
 
@@ -61,9 +64,8 @@ jobs:
       - name: Real-Chromium Browser Tests
         run: vp test --project=browser
 
-      - name: Pack & Production Smoke Test
+      - name: Production Smoke Test
         run: |
-          vp pack
           npm pack --dry-run
           npm run test:smoke
 

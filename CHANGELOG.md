@@ -4,6 +4,15 @@ All notable changes to **`@fierst/c7t` ("Construct")** are documented in this fi
 
 ---
 
+## [1.1.0] - 2026-12-01
+
+### Added & Hardened (`G4`)
+
+- **Compiler SourceMaps & Server Boundaries (`C7T-001`):** Emits V3 sourcemaps across compiled client/SSR modules, preserves `*.server.ts` runtime re-exports while rejecting `export *` / secret value leaks, and sorts manifest/style keys for deterministic double builds.
+- **State Receipt Bounds & Safety (`C7T-002`):** Enforces receipt byte budgets (`maxBytes`, `2 MiB` default), rejects cyclic or non-plain class instances, escapes `<`, `>`, `&`, `\u2028`, `\u2029` in inline `<script>` payloads, and degrades safely on skewed store schemas or corrupt `$ref` graphs.
+- **RPC, Session & Stream Hardening (`C7T-003`, `C7T-004`):** Enforces `POST`-only RPCs (`405`), origin/header CSRF protection blocking HTML `<form>` simple requests, bounded streaming body readers (`413`), `rpcTimeoutMs` (`504`), `X-Request-Id` logging, strict `session.ts` cookie/expiry semantics, and cancellable NDJSON stream cleanup.
+- **Router, Head, SSG & Adapters (`C7T-005`–`C7T-008`):** Adds monotonic `navSeq` race cancellation, `#hash` preservation/scrolling, `searchParam()` `{ replace }` + owner abort cleanup, fail-fast SSG guardrails, Node `trustProxy` + `SIGTERM`/`SIGINT` shutdown hooks, updated handbook/reference docs (`llms.txt`), and `@fierst/blokd@^1.4.0` peer alignment.
+
 ## [1.0.3] - 2026-11-30
 
 ### Fixed

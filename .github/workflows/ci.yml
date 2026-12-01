@@ -28,11 +28,11 @@ jobs:
       - name: Format, Lint & TypeScript Check
         run: vp check
 
-      - name: Node Unit, SSG, Compiler & Adapter Tests
-        run: vp test --project=node
-
       - name: Pack Library (ESM + .d.mts)
         run: vp pack
+
+      - name: Node Unit, SSG, Compiler & Adapter Tests
+        run: vp test --project=node
 
       - name: Verify Handbook & Packaged Documentation
         run: |
